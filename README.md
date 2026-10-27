@@ -10,11 +10,11 @@ dhanda
 ```
 
 Pehli baar ID + password poochha jayega (jo admin ne diya ho) — password type karte waqt screen par nahi dikhega. Uske baad session save ho jayega, dobara login nahi poochha jayega. PC par koi env var, koi key, koi extra setup nahi chahiye.
-Default model **Muse ka pehla model** hai. Badalna ho to chat me `/model` likho.
+Default model **Meta ka pehla model (muse-spark-1.3)** hai. Badalna ho to chat me `/model` likho.
 
 ## Design (ek line me)
 
-**CLI (PC) ↔ Backend server (keys + user accounts) ↔ Muse / Groq / Gemini**
+**CLI (PC) ↔ Backend server (keys + user accounts) ↔ Meta / Groq / Gemini**
 
 - PC par koi API key nahi rehti. Key sirf server ke env vars me hai.
 - Tools (file padhna/likhna, command chalana) PC par chalte hain — files to PC ki hain.
@@ -66,22 +66,22 @@ Startup flags bhi hain: `dhanda -m <model>` (specific model se shuru), `dhanda -
 
 ## Model select
 
-- **Default (auto):** Muse pehle — Muse ka pehla model chalta hai. Muse configure nahi hai to groq, phir gemini.
+- **Default (auto):** Meta pehle — Meta ka pehla model (muse-spark-1.3) chalta hai. Meta configure nahi hai to groq, phir gemini.
 - **Specific:** `-m` ya `/model` se jo model chuno, sirf wahi chalega — silently switch nahi hoga.
 
 ## Server setup (EK BAAR, publish se pehle)
 
 ```bash
 # env vars set karo (comma-separated keys, 1-10 ya jitni hon)
-MUSE_KEYS=key1 \
-MUSE_BASE_URL=https://tumhara-muse-api-base-url/v1 \
-MUSE_MODELS=model1,model2 \
+META_KEYS=key1 \
+META_BASE_URL=https://api.meta.ai/v1 \
+META_MODELS=muse-spark-1.3,muse-wonder-1.0 \
 GROQ_KEYS=key1,key2 \
 GEMINI_KEYS=key1,key2 \
 node server.js
 ```
 
-- **Muse note:** `MUSE_BASE_URL` tumhare key provider ka endpoint daalo (jaise Meta Model API ka base URL). `MUSE_MODELS` me apne saare model names comma-separated daalo.
+- **Meta note (verified):** provider ka naam `meta` hai. Default base URL `https://api.meta.ai/v1` hai (Meta Model API, OpenAI-compatible). Verified models: `muse-spark-1.3` (latest, default), `muse-spark-1.2`, `muse-spark-1.1`, `muse-wonder-1.0` (contributor variants `-contributor` bhi hain, par wo tumhare prompts par train kar sakte hain, isliye default list me nahi hain). Purana Llama API (`api.llama.com`) retired hai. Kisi gateway ka URL ho to `META_BASE_URL` se override karo, aur `META_MODELS` me apne model names comma-separated daalo.
 - **Deploy:** repo ko Render se connect karo — `render.yaml` service bana dega. `sync: false` wali values Render dashboard me set karo, file me kabhi nahi.
 - **Rate limits:** chat har user ke liye 120 req/min, login har IP ke liye 10 req/min.
 - Alternative hosting: Railway free tier, ya apna ek PC + Tailscale private network (URL public hi nahi hoga).
