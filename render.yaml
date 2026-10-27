@@ -1,0 +1,26 @@
+# Render deploy — repo connect karke ye file khud service bana degi.
+# Keys kabhi is file me mat likhna: sync: false wali values Render dashboard me set hoti hain.
+services:
+  - type: web
+    name: dhanda-backend
+    env: node
+    buildCommand: npm install
+    startCommand: node server.js
+    healthCheckPath: /
+    envVars:
+      - key: DHANDA_SECRET
+        sync: false
+      - key: GROQ_KEYS
+        sync: false
+      - key: GEMINI_KEYS
+        sync: false
+      - key: MUSE_KEYS
+        sync: false
+      - key: MUSE_BASE_URL
+        sync: false
+      - key: MUSE_MODELS
+        sync: false
+      - key: GROQ_MODELS
+        sync: false
+      - key: GEMINI_MODELS
+        sync: false
