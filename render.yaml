@@ -14,11 +14,11 @@ services:
         sync: false
       - key: GEMINI_KEYS
         sync: false
-      - key: MUSE_KEYS
+      - key: META_KEYS
         sync: false
-      - key: MUSE_BASE_URL
+      - key: META_BASE_URL
         sync: false
-      - key: MUSE_MODELS
+      - key: META_MODELS
         sync: false
       - key: GROQ_MODELS
         sync: false
