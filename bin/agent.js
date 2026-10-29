@@ -4,7 +4,7 @@
 // Pehli baar ID + password poochha jayega (jo admin ne diya ho), phir session save ho jayega.
 // Login ek state machine se hota hai (question() nahi) taaki fast/piped input bhi na khoye.
 // Usage: dhanda | dhanda -m <model> | dhanda --list-models | dhanda --logout
-// Chat me shortcuts: /model, /models, /help, /clear, /logout, /exit
+// Chat me shortcuts: /model, /models, /provider, /read, /quotes, /help, /clear, /delete, /logout, /exit
 
 import readline from 'node:readline';
 import fs from 'node:fs';
@@ -34,14 +34,23 @@ Usage:
   dhanda --list-models   available models dekho
   dhanda --logout        is PC se logout karo
 Chat me shortcuts:
-  /model <name|number>   model badlo (bina arg ke list dikhegi)
+  /model <name|number>   model badlo (bina arg ke list dikhegi, /model auto = wapas auto rotation)
   /models                available models dekho
+  /provider <name>       sirf us provider ke models me rotate karo (model auto ho jata hai)
+  /provider list         configure hue providers + current filter dekho
+  /provider auto         filter hatao, sab providers par wapas auto rotation
   /read <file>           file padho aur usko agle jawab ke liye AI ko do
   /quotes [category]     ek quote dikhao (categories: /quotes list)
   /clear                 chat history saaf karo
+  /delete                dhanda ko is PC se hatane ka 2-step tareeka dikhao
   /logout                logout karke band karo
   /help                  ye list dikhao
-  /exit                  band karo`;
+  /exit                  band karo
+Rule:
+  Auto mode me ek model fail ho to wahi query + context agle model ko jata hai,
+  jab tak koi model jawab na de ya sab fail na ho jayein.
+  /model se specific model chuno to uski failure par chupchaap dusra model
+  NAHI aayega — specific choice kabhi silently switch nahi karti.`;
 
 if (args.includes('--help') || args.includes('-h')) {
   console.log(HELP_TEXT);
@@ -73,6 +82,9 @@ if (args.includes('--logout')) {
 let TOKEN = null;
 let USER_ID = null;
 let MODEL = argVal('-m') || argVal('--model') || 'auto';
+// Provider filter: null = sab providers; naam = sirf us provider me rotation.
+// Specific model chune par ye filter ignore hota hai (callServer dekho).
+let PROVIDER = null;
 const SYSTEM_MSG = { role: 'system', content: `Tu ek terminal coding agent hai. Task ke liye tools use kar: file padh, likh, list kar, command chala. Kaam hone par seedha jawab de. Working directory: ${process.cwd()}. IMPORTANT: agar user kisi file ka naam le (jaise excep.java, Counter.java), to bina clarification pooche TURANT read_file tool call kar ke wo file padh, phir usi par kaam kar. Sirf tab poochh kaunsi file chahiye jab user ne koi file ka naam hi nahi liya ho. Tool chalate waqt koi debug line mat chhap.` };
 let messages = [SYSTEM_MSG];
 let state = 'boot'; // boot | id | password | chat
@@ -119,10 +131,14 @@ async function runTool(name, targs) {
 }
 
 async function callServer(msgs) {
+  // Provider filter sirf auto mode me bhejo — specific model ki choice par
+  // filter ignore hota hai, warna specific silently switch ho jayega.
+  const body = { messages: msgs, tools, model: MODEL };
+  if (MODEL === 'auto' && PROVIDER) body.provider = PROVIDER;
   const res = await fetch(SERVER + '/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}` },
-    body: JSON.stringify({ messages: msgs, tools, model: MODEL }),
+    body: JSON.stringify(body),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || `Server HTTP ${res.status}`);
@@ -190,15 +206,76 @@ async function processChatLine(line, showPrompt = true) {
         else console.log(formatQuote(q));
       }
     }
-    else if (cmd === '/model') {
+    else if (cmd === '/provider') {
       const list = await showModels();
-      if (!arg) { console.log('Badalne ke liye: /model <name> ya /model <number>'); }
+      const configured = [...new Set(list.map(m => m.provider))];
+      if (arg === 'list' || !arg) {
+        console.log('Configure hue providers: ' + (configured.join(', ') || 'koi nahi'));
+        console.log('Current filter: ' + (PROVIDER || 'koi nahi (sab providers, auto rotation)'));
+        if (!arg) console.log('Use karo: /provider <name>  |  /provider auto  |  /provider list');
+      } else if (arg === 'auto' || arg === 'all') {
+        PROVIDER = null;
+        MODEL = 'auto';
+        console.log('Provider filter hat gaya — ab sab providers par auto rotation chalegi.');
+      } else if (!configured.includes(arg)) {
+        console.log(`Provider "${arg}" configure nahi hai — uski KEYS Azure ke Environment variables me add karo, koi code change nahi chahiye.`);
+        console.log('Configure hue providers: ' + (configured.join(', ') || 'koi nahi'));
+        console.log('Filter nahi badla — pehle wala filter hi chal raha hai.');
+      } else {
+        PROVIDER = arg;
+        MODEL = 'auto';
+        console.log(`Provider filter lag gaya: ${arg} — ab rotation sirf isi provider ke models me hogi.`);
+      }
+    }
+    else if (cmd === '/model') {
+      if (arg === 'auto') {
+        MODEL = 'auto';
+        console.log('Model wapas auto ho gaya — rotation ' + (PROVIDER ? `sirf ${PROVIDER} ke models me` : 'sab providers par') + ' chalegi.');
+        if (showPrompt) safePrompt();
+        return;
+      }
+      const list = await showModels();
+      if (!arg) { console.log('Badalne ke liye: /model <name> ya /model <number>  (wapas auto ke liye: /model auto)'); }
       else {
         let picked = null;
         if (/^\d+$/.test(arg)) picked = list[parseInt(arg, 10) - 1];
         else picked = list.find(m => m.model === arg);
         if (!picked) console.log(`Model "${arg}" nahi mila.`);
-        else { MODEL = picked.model; console.log(`Model badal gaya: ${picked.provider}/${picked.model}`); }
+        // Specific choice: provider filter is choice par ignore hota hai —
+        // is model ki failure par chupchaap dusra model nahi aayega.
+        else { MODEL = picked.model; console.log(`Model badal gaya: ${picked.provider}/${picked.model} (specific — fail hone par auto switch nahi hoga)`); }
+      }
+    }
+    else if (cmd === '/delete') {
+      const sessionDir = path.dirname(SESSION_FILE);
+      if (arg !== 'confirm') {
+        console.log('DHANDA HATANE KA WARNING — abhi kuch delete NAHI hua hai.');
+        console.log('Confirm karne par ye delete hoga:');
+        console.log(`  1. Session directory: ${sessionDir} (session.json ke saath)`);
+        console.log('  2. Globally installed dhanda npm package (npm uninstall -g dhanda)');
+        console.log('Ye KABHI delete nahi hoga:');
+        console.log('  - Is directory ki koi bhi file, aur AI ne tools se jo bhi file banayi ya badli hai');
+        console.log('  - Tumhara koi bhi code ya project file');
+        console.log('  - Server par tumhara user account (ye account deletion nahi hai — dobara install karke wahi ID se login ho jayega)');
+        console.log('Aage badhne ke liye likho: /delete confirm');
+      } else {
+        console.log('Delete confirm ho gaya — ab session directory aur global package hata raha hoon...');
+        try {
+          fs.rmSync(sessionDir, { recursive: true, force: true });
+          console.log(`Session directory delete ho gayi: ${sessionDir}`);
+        } catch (e) { console.log('Session directory delete nahi ho payi:', e.message); }
+        try {
+          const { stdout, stderr } = await execAsync('npm uninstall -g dhanda', { timeout: 60000 });
+          const out = (stdout + stderr).trim();
+          console.log('npm uninstall -g dhanda: ' + (out || 'ho gaya'));
+        } catch (e) {
+          console.log('npm uninstall apne aap nahi ho paya (Windows par chalti hui files lock ho sakti hain): ' + e.message);
+          console.log('Manual fallback: is CLI se nikalne ke baad PowerShell me `npm uninstall -g dhanda` chalao,');
+          console.log(`aur agar ${sessionDir} folder bacha ho to use haath se delete kar do.`);
+        }
+        console.log('dhanda is PC se hat gaya (upar jo bacha ho wo manual fallback se hata do).');
+        rl.close();
+        process.exit(0);
       }
     }
     else console.log('Unknown command. /help likho.');
