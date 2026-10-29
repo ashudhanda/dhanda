@@ -28,7 +28,7 @@ function argVal(flag) {
 
 const HELP_TEXT = `dhanda — personal terminal coding agent
 Usage:
-  dhanda                 chat kholo (default model: Meta ka pehla model)
+  dhanda                 chat kholo (default model: auto = pehla available provider)
   dhanda -m <model>      specific model se chat
   dhanda --list-models   available models dekho
   dhanda --logout        is PC se logout karo
@@ -200,7 +200,7 @@ async function processChatLine(line, showPrompt = true) {
 // Login complete hone par chat shuru karo (boot me aayi lines bhi drain karo).
 async function startChat() {
   state = 'chat';
-  console.log(`dhanda shuru (user: ${USER_ID}, default model: auto = Meta pehle). Chat me /help likh ke shortcuts dekho. Nikalne ke liye: /exit`);
+  console.log(`dhanda shuru (user: ${USER_ID}, default model: auto = pehla available provider). Chat me /help likh ke shortcuts dekho. Nikalne ke liye: /exit`);
   const queued = queuedLines.splice(0);
   for (const l of queued) await processChatLine(l, false);
   rl.setPrompt('dhanda> ');
