@@ -1,1 +1,15 @@
-{"bin":{"dhanda":"./bin/agent.js"},"description":"Personal terminal coding agent — chat, code, files. Keys server par, multi-provider (Meta/Groq/Gemini), key rotation, auto + specific model select.","engines":{"node":">=18"},"name":"dhanda","scripts":{"start":"node server.js"},"type":"module","version":"0.1.0"}
+{
+  "bin": {
+    "dhanda": "./bin/agent.js"
+  },
+  "description": "Personal terminal coding agent \u2014 chat, code, files. Keys server par, multi-provider (Meta/Groq/Gemini/OpenRouter + free providers), key rotation, auto + specific model select.",
+  "engines": {
+    "node": ">=18"
+  },
+  "name": "dhanda",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}
