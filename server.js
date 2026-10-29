@@ -21,11 +21,17 @@ const sessions = loadSessions(SESSIONS_FILE);
 const bootstrapUser = String(process.env.DHANDA_BOOTSTRAP_USER || '').trim();
 const bootstrapPass = process.env.DHANDA_BOOTSTRAP_PASSWORD || '';
 if (bootstrapUser && bootstrapPass) {
-  const users = loadUsers(USERS_FILE);
-  if (!users[bootstrapUser]) {
-    users[bootstrapUser] = hashPassword(bootstrapPass);
-    saveUsers(USERS_FILE, users);
-    console.log(`bootstrap user ban gaya: ${bootstrapUser}`);
+  try {
+    const users = loadUsers(USERS_FILE);
+    if (!users[bootstrapUser]) {
+      users[bootstrapUser] = hashPassword(bootstrapPass);
+      saveUsers(USERS_FILE, users);
+      console.log(`bootstrap user ban gaya: ${bootstrapUser}`);
+    }
+  } catch (e) {
+    // Write fail (jaise SnapDeploy par /app read-only ho) to server crash
+    // na ho — saaf reason log karo, taaki admin sahi path set kar sake.
+    console.log(`bootstrap user nahi ban paya: ${e.message} — DHANDA_USERS_FILE ko writable path (jaise /tmp/users.json) par set karo`);
   }
 }
 
