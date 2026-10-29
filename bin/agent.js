@@ -4,7 +4,7 @@
 // Pehli baar ID + password poochha jayega (jo admin ne diya ho), phir session save ho jayega.
 // Login ek state machine se hota hai (question() nahi) taaki fast/piped input bhi na khoye.
 // Usage: dhanda | dhanda -m <model> | dhanda --list-models | dhanda --logout
-// Chat me shortcuts: /model, /models, /provider, /read, /quotes, /help, /clear, /delete, /logout, /exit
+// Chat me shortcuts: /model, /models, /provider, /autoswitch, /whoami, /read, /quotes, /help, /clear, /delete, /logout, /exit
 
 import readline from 'node:readline';
 import fs from 'node:fs';
@@ -35,7 +35,9 @@ Usage:
   dhanda --logout        is PC se logout karo
 Chat me shortcuts:
   /model <name|number>   model badlo (bina arg ke list dikhegi, /model auto = wapas auto rotation)
+  /autoswitch            wapas auto rotation par jao (current provider filter ke saath)
   /models                available models dekho
+  /whoami                user, provider filter aur model choice dikhao
   /provider <name>       sirf us provider ke models me rotate karo (model auto ho jata hai)
   /provider list         configure hue providers + current filter dekho
   /provider auto         filter hatao, sab providers par wapas auto rotation
@@ -50,7 +52,9 @@ Rule:
   Auto mode me ek model fail ho to wahi query + context agle model ko jata hai,
   jab tak koi model jawab na de ya sab fail na ho jayein.
   /model se specific model chuno to uski failure par chupchaap dusra model
-  NAHI aayega — specific choice kabhi silently switch nahi karti.`;
+  NAHI aayega — specific choice kabhi silently switch nahi karti.
+  Single session: ek ID ek waqt par sirf ek jagah chalegi — nayi login
+  purani jagah ka session khatam kar degi (wahan 401 aayega, dobara login karna hoga).`;
 
 if (args.includes('--help') || args.includes('-h')) {
   console.log(HELP_TEXT);
@@ -72,7 +76,21 @@ function clearSession() {
   try { fs.unlinkSync(SESSION_FILE); } catch { /* pehle se nahi tha */ }
 }
 
+// Server-side logout best-effort: server na mile to bhi local session saaf karo.
+async function serverLogout() {
+  const s = loadSession();
+  if (!s || !s.token) return;
+  try {
+    await fetch((s.server || SERVER) + '/logout', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${s.token}` },
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch { /* server unreachable — local logout phir bhi hoga */ }
+}
+
 if (args.includes('--logout')) {
+  await serverLogout();
   clearSession();
   console.log('Logout ho gaya.');
   process.exit(0);
@@ -130,6 +148,21 @@ async function runTool(name, targs) {
   } catch (e) { return 'Error: ' + e.message; }
 }
 
+// Session kick: doosri jagah login hui to ye PC ka session mar gaya.
+// Local session saaf karo, chat khatam karo, ID prompt par wapas jao.
+// Kabhi auto-retry mat karo, warna kick loop ban jayega.
+function sessionKicked() {
+  clearSession();
+  TOKEN = null;
+  messages = [SYSTEM_MSG];
+  MODEL = 'auto';
+  PROVIDER = null;
+  console.log('Session khatam ho gaya — isi ID se doosri jagah login hua hai, isliye is PC ka session band kar diya gaya. Dobara login karo.');
+  state = 'id';
+  rl.setPrompt('ID: ');
+  safePrompt();
+}
+
 async function callServer(msgs) {
   // Provider filter sirf auto mode me bhejo — specific model ki choice par
   // filter ignore hota hai, warna specific silently switch ho jayega.
@@ -141,14 +174,22 @@ async function callServer(msgs) {
     body: JSON.stringify(body),
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || `Server HTTP ${res.status}`);
+  if (!res.ok) {
+    const e = new Error(data.error || `Server HTTP ${res.status}`);
+    e.status = res.status;
+    throw e;
+  }
   return data;
 }
 
 async function fetchModels() {
   const res = await fetch(SERVER + '/models', { headers: { Authorization: `Bearer ${TOKEN}` } });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  if (!res.ok) {
+    const e = new Error(data.error || `HTTP ${res.status}`);
+    e.status = res.status;
+    throw e;
+  }
   const flat = [];
   for (const p of data.models) {
     for (const m of p.models) flat.push({ provider: p.provider, model: m });
@@ -163,6 +204,7 @@ async function showModels() {
     list.forEach((m, i) => console.log(`  ${i + 1}. ${m.provider}/${m.model}`));
     return list;
   } catch (e) {
+    if (e.status === 401 && state === 'chat') { sessionKicked(); return []; }
     console.log('Models nahi la paya:', e.message);
     return [];
   }
@@ -176,8 +218,17 @@ async function processChatLine(line, showPrompt = true) {
     const [cmd, ...rest] = text.split(' ');
     const arg = rest.join(' ').trim();
     if (cmd === '/exit' || cmd === '/quit') { rl.close(); return; }
-    if (cmd === '/logout') { clearSession(); console.log('Logout ho gaya.'); rl.close(); return; }
-    if (cmd === '/help') { console.log(HELP_TEXT); }
+    if (cmd === '/logout') { await serverLogout(); clearSession(); console.log('Logout ho gaya.'); rl.close(); return; }
+    if (cmd === '/whoami') {
+      console.log(`User: ${USER_ID}`);
+      console.log(`Provider filter: ${PROVIDER || 'koi nahi (sab providers)'}`);
+      console.log(`Model: ${MODEL}`);
+    }
+    else if (cmd === '/autoswitch') {
+      MODEL = 'auto';
+      console.log('Auto rotation par wapas aa gaye — rotation ' + (PROVIDER ? `sirf ${PROVIDER} ke models me` : 'sab providers par') + ' chalegi.');
+    }
+    else if (cmd === '/help') { console.log(HELP_TEXT); }
     else if (cmd === '/clear') { messages = [SYSTEM_MSG]; console.log('Chat clear ho gaya.'); }
     else if (cmd === '/models') { await showModels(); }
     else if (cmd === '/read') {
@@ -303,7 +354,12 @@ async function processChatLine(line, showPrompt = true) {
       }
       if (round === 9) console.log('\nAI: 10 round ho gaye, ruk raha hoon.\n');
     }
-  } catch (e) { console.log('Error:', e.message); }
+  } catch (e) {
+    // 401 = session kick (doosri login) ya logout — auto-retry kabhi nahi,
+    // seedha ID prompt par wapas jao. Baaki errors sirf dikhao.
+    if (e.status === 401 && state === 'chat') { sessionKicked(); return; }
+    console.log('Error:', e.message);
+  }
   if (showPrompt) safePrompt();
 }
 
@@ -401,6 +457,10 @@ rl.on('line', handleLine);
         TOKEN = session.token;
         USER_ID = (await me.json()).userId;
         authed = true;
+      } else if (me.status === 401) {
+        // Kick ya logout — purana local session saaf karo, message ke saath login prompt.
+        clearSession();
+        console.log('Session khatam ho gaya — isi ID se doosri jagah login hua hai, isliye is PC ka session band kar diya gaya. Dobara login karo.');
       }
     } catch { /* server down ya session khatam — dobara login */ }
   }
