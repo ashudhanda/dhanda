@@ -113,9 +113,15 @@ const server = http.createServer(async (req, res) => {
       if (!chatRateOk(userId)) return send(res, 429, { error: 'rate limit: thoda ruk ke try karo' });
       const body = await readBody(req);
       if (body.length > 2_000_000) return send(res, 413, { error: 'body too large' });
-      const { messages, tools, model } = JSON.parse(body || '{}');
+      const { messages, tools, model, provider } = JSON.parse(body || '{}');
       if (!Array.isArray(messages)) return send(res, 400, { error: 'messages array chahiye' });
-      const out = await chat(providers, model || 'auto', messages, tools);
+      // Provider filter sirf auto mode par lagta hai — specific model ki
+      // choice par filter ignore hota hai (specific kabhi silently switch nahi karta).
+      const isAuto = !model || model === 'auto';
+      if (provider && isAuto && !providers.some(p => p.id === provider)) {
+        return send(res, 400, { error: `Provider "${provider}" configure nahi hai — uski KEYS Azure ke Environment variables me add karo, koi code change nahi chahiye. Configure hue providers: ${providers.map(p => p.id).join(', ') || 'koi nahi'}` });
+      }
+      const out = await chat(providers, model || 'auto', messages, tools, provider && isAuto ? provider : null);
       console.log(`served: ${userId} -> ${out.provider}/${out.model}`);
       return send(res, 200, out.message);
     }
