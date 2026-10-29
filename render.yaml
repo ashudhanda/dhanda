@@ -1,5 +1,6 @@
 # Render deploy — repo connect karke ye file khud service bana degi.
 # Keys kabhi is file me mat likhna: sync: false wali values Render dashboard me set hoti hain.
+# NOTE: current host Azure App Service hai; ye file sirf Render alternative ke liye rakhi hai.
 services:
   - type: web
     name: dhanda-backend
@@ -10,9 +11,21 @@ services:
     envVars:
       - key: DHANDA_SECRET
         sync: false
+      - key: DHANDA_BOOTSTRAP_USER
+        sync: false
+      - key: DHANDA_BOOTSTRAP_PASSWORD
+        sync: false
+      - key: OPENROUTER_KEYS
+        sync: false
+      - key: OPENROUTER_MODELS
+        sync: false
       - key: GROQ_KEYS
         sync: false
+      - key: GROQ_MODELS
+        sync: false
       - key: GEMINI_KEYS
+        sync: false
+      - key: GEMINI_MODELS
         sync: false
       - key: META_KEYS
         sync: false
@@ -20,7 +33,45 @@ services:
         sync: false
       - key: META_MODELS
         sync: false
-      - key: GROQ_MODELS
+      - key: MISTRAL_KEYS
         sync: false
-      - key: GEMINI_MODELS
+      - key: MISTRAL_MODELS
+        sync: false
+      - key: SAMBANOVA_KEYS
+        sync: false
+      - key: SAMBANOVA_MODELS
+        sync: false
+      - key: COHERE_KEYS
+        sync: false
+      - key: COHERE_MODELS
+        sync: false
+      - key: NVIDIA_KEYS
+        sync: false
+      - key: NVIDIA_MODELS
+        sync: false
+      - key: CEREBRAS_KEYS
+        sync: false
+      - key: CEREBRAS_MODELS
+        sync: false
+      - key: CLOUDFLARE_KEYS
+        sync: false
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_MODELS
+        sync: false
+      - key: ZAI_KEYS
+        sync: false
+      - key: ZAI_MODELS
+        sync: false
+      - key: DEEPSEEK_KEYS
+        sync: false
+      - key: DEEPSEEK_MODELS
+        sync: false
+      - key: CUSTOM_NAME
+        sync: false
+      - key: CUSTOM_BASE_URL
+        sync: false
+      - key: CUSTOM_KEYS
+        sync: false
+      - key: CUSTOM_MODELS
         sync: false
