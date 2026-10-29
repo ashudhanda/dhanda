@@ -6,6 +6,12 @@
 //   node scripts/users.js access <id> <provider1,provider2,...>   (grants set/overwrite karo)
 //   node scripts/users.js access <id> list   (us user ki grants dikhao)
 //   node scripts/users.js access <id> clear  (us user ki grants hatao)
+//   node scripts/users.js bulk <file>     (ek saath bahut saare users banao)
+// Bulk file format: har line par ek user — `id password` (password me space
+// nahi hona chahiye). Khaali lines aur `#` se shuru hone wali lines skip
+// hoti hain. Pehle se maujood user kabhi overwrite nahi hota (skip hota hai).
+// WARNING: bulk file me plaintext passwords hote hain — use ke baad file
+// DELETE kar do, kabhi repo me commit mat karo, kabhi chat me mat bhejo.
 // Access file me sirf provider ids hote hain — keys kabhi nahi. Grants bina
 // restart ke lagti hain (server har /chat aur /models par file dobara padhta hai).
 // Admin (DHANDA_ADMIN_USER, warna DHANDA_BOOTSTRAP_USER) ko access file ki
@@ -95,7 +101,35 @@ if (cmd === 'add') {
     console.log('Usage: node scripts/users.js access <id> <provider1,provider2,...> | list | clear');
     process.exit(1);
   }
+} else if (cmd === 'bulk') {
+  const bulkFile = id;
+  if (!bulkFile) { console.log('Usage: node scripts/users.js bulk <file>  (file format: har line par `id password`)'); process.exit(1); }
+  let content;
+  try {
+    content = fs.readFileSync(bulkFile, 'utf8');
+  } catch (e) {
+    console.log(`Bulk file nahi mili ya padhi nahi gayi: ${bulkFile} — ${e.message}`);
+    process.exit(1);
+  }
+  console.log('WARNING: bulk file me plaintext passwords hote hain — use ke baad file DELETE kar do, kabhi repo me commit mat karo, kabhi chat me mat bhejo.');
+  const users = loadUsers(FILE);
+  let created = 0, skipped = 0, failed = 0;
+  for (const rawLine of content.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue; // khaali / comment line skip
+    const parts = line.split(/\s+/);
+    const uid = parts[0] || '';
+    const pw = parts[1] || '';
+    if (!uid) { console.log('failed: (id nahi mila) — khaali id'); failed++; continue; }
+    if (!pw) { console.log(`failed: ${uid} — password nahi mila`); failed++; continue; }
+    if (users[uid]) { console.log(`skipped (pehle se hai): ${uid}`); skipped++; continue; }
+    users[uid] = hashPassword(pw); // sirf scrypt hash save hota hai, password kabhi nahi
+    console.log(`created: ${uid}`);
+    created++;
+  }
+  if (created > 0) saveUsers(FILE, users);
+  console.log(`Bulk khatam: ${created} ban gaye, ${skipped} skip hue, ${failed} fail hue.`);
 } else {
-  console.log('Usage: node scripts/users.js add <id> | remove <id> | list | access <id> <providers...> | list | clear');
+  console.log('Usage: node scripts/users.js add <id> | remove <id> | list | access <id> <providers...> | list | clear | bulk <file>');
   process.exit(1);
 }
