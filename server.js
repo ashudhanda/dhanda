@@ -4,13 +4,30 @@
 
 import http from 'node:http';
 import { buildProviders, listModels, chat } from './lib/providers.js';
-import { loadUsers, loadSessions, saveSessions, createSession, validateSession, verifyPassword } from './lib/auth.js';
+import { loadUsers, saveUsers, loadSessions, saveSessions, createSession, validateSession, verifyPassword, hashPassword } from './lib/auth.js';
 
 const PORT = process.env.PORT || 3000;
 const USERS_FILE = process.env.DHANDA_USERS_FILE || './users.json';
 const SESSIONS_FILE = process.env.DHANDA_SESSIONS_FILE || './sessions.json';
 const providers = buildProviders();
 const sessions = loadSessions(SESSIONS_FILE);
+
+// Bootstrap user — sirf tab jab host par terminal/console na mile.
+// Admin SnapDeploy (ya kisi bhi host) ke env vars me ye do values set karta hai:
+//   DHANDA_BOOTSTRAP_USER, DHANDA_BOOTSTRAP_PASSWORD
+// Server start par: user na ho to hash karke bana do, ho to kuch mat karo.
+// Password kabhi code/repo/log me nahi aata — sirf host ke env me rehta hai.
+// Env vars hatane mat — redeploy par users.json wipe ho to yehi user dobara banayega.
+const bootstrapUser = String(process.env.DHANDA_BOOTSTRAP_USER || '').trim();
+const bootstrapPass = process.env.DHANDA_BOOTSTRAP_PASSWORD || '';
+if (bootstrapUser && bootstrapPass) {
+  const users = loadUsers(USERS_FILE);
+  if (!users[bootstrapUser]) {
+    users[bootstrapUser] = hashPassword(bootstrapPass);
+    saveUsers(USERS_FILE, users);
+    console.log(`bootstrap user ban gaya: ${bootstrapUser}`);
+  }
+}
 
 console.log('Providers:', providers.map(p => `${p.id} (${p.keys.length} keys, ${p.models.length} models)`).join(' | ') || 'koi nahi');
 console.log('Users:', Object.keys(loadUsers(USERS_FILE)).join(', ') || '(koi nahi — pehle node scripts/users.js add <id> chalao)');
