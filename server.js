@@ -13,7 +13,7 @@ const providers = buildProviders();
 const sessions = loadSessions(SESSIONS_FILE);
 
 // Bootstrap user — sirf tab jab host par terminal/console na mile.
-// Admin SnapDeploy (ya kisi bhi host) ke env vars me ye do values set karta hai:
+// Admin host ke env vars me ye do values set karta hai:
 //   DHANDA_BOOTSTRAP_USER, DHANDA_BOOTSTRAP_PASSWORD
 // Server start par: user na ho to hash karke bana do, ho to kuch mat karo.
 // Password kabhi code/repo/log me nahi aata — sirf host ke env me rehta hai.
