@@ -4,11 +4,16 @@
 
 import http from 'node:http';
 import { buildProviders, listModels, chat } from './lib/providers.js';
-import { loadUsers, saveUsers, loadSessions, saveSessions, createSession, validateSession, verifyPassword, hashPassword } from './lib/auth.js';
+import { loadUsers, saveUsers, loadSessions, saveSessions, createSession, validateSession, deleteSessionsForUser, deleteSession, loadAccess, verifyPassword, hashPassword } from './lib/auth.js';
 
 const PORT = process.env.PORT || 3000;
 const USERS_FILE = process.env.DHANDA_USERS_FILE || './users.json';
 const SESSIONS_FILE = process.env.DHANDA_SESSIONS_FILE || './sessions.json';
+const ACCESS_FILE = process.env.DHANDA_ACCESS_FILE || './user-access.json';
+// Admin: DHANDA_ADMIN_USER ho to wahi, warna bootstrap user, warna koi admin nahi.
+// Admin na ho to koi restriction nahi lagti (purana setup waisa hi chalta hai).
+// Admin hamesha saare configured providers use kar sakta hai.
+const ADMIN_USER = String(process.env.DHANDA_ADMIN_USER || '').trim() || String(process.env.DHANDA_BOOTSTRAP_USER || '').trim();
 const providers = buildProviders();
 const sessions = loadSessions(SESSIONS_FILE);
 
@@ -58,10 +63,30 @@ function makeLimiter(limit) {
 const chatRateOk = makeLimiter(120);
 const loginRateOk = makeLimiter(10);
 
+// Har authenticated request par user ka wajood bhi check karo — user
+// remove hote hi uska token turant mar jata hai, expiry tak nahi chalta.
 function authed(req) {
   const m = (req.headers.authorization || '').match(/^Bearer (.+)$/);
   if (!m) return null;
-  return validateSession(sessions, m[1]);
+  const userId = validateSession(sessions, m[1]);
+  if (!userId) return null;
+  if (!loadUsers(USERS_FILE)[userId]) return null;
+  return userId;
+}
+
+function authedToken(req) {
+  const m = (req.headers.authorization || '').match(/^Bearer (.+)$/);
+  return m ? m[1] : null;
+}
+
+// Access fresh padho (har request par) taaki admin ki grant bina restart ke chale.
+// Returns { allowedIds, isAdmin }: allowedIds null = koi restriction nahi.
+function allowedFor(userId) {
+  if (!ADMIN_USER) return { allowedIds: null, isAdmin: false };
+  if (userId === ADMIN_USER) return { allowedIds: null, isAdmin: true };
+  const grants = loadAccess(ACCESS_FILE)[userId];
+  if (!Array.isArray(grants)) return { allowedIds: [], isAdmin: false };
+  return { allowedIds: grants, isAdmin: false };
 }
 
 async function readBody(req) {
@@ -88,10 +113,21 @@ const server = http.createServer(async (req, res) => {
       if (!stored || !verifyPassword(password, stored)) {
         return send(res, 401, { error: 'galat id ya password' });
       }
+      // Strict single session: isi user ke saare purane tokens hata do,
+      // phir naya token banao. Purani jagah ka session turant 401 hoga.
+      // (Block nahi karte — purana PC crash hua ho to asli user lockout na ho.)
+      deleteSessionsForUser(sessions, id);
       const token = createSession(sessions, id);
       saveSessions(SESSIONS_FILE, sessions);
       console.log(`login: ${id}`);
       return send(res, 200, { token, userId: id });
+    }
+
+    // Logout — server-side token delete karo (sirf local file hatana kaafi nahi).
+    if (req.method === 'POST' && req.url === '/logout') {
+      const t = authedToken(req);
+      if (t && deleteSession(sessions, t)) saveSessions(SESSIONS_FILE, sessions);
+      return send(res, 200, { ok: true });
     }
 
     // Session check (CLI startup par use hota hai).
@@ -106,7 +142,8 @@ const server = http.createServer(async (req, res) => {
     if (!userId) return send(res, 401, { error: 'unauthorized — pehle login karo' });
 
     if (req.method === 'GET' && req.url === '/models') {
-      return send(res, 200, { models: listModels(providers) });
+      const allowed = allowedFor(userId);
+      return send(res, 200, { models: listModels(providers, allowed.allowedIds) });
     }
 
     if (req.method === 'POST' && req.url === '/chat') {
@@ -115,13 +152,21 @@ const server = http.createServer(async (req, res) => {
       if (body.length > 2_000_000) return send(res, 413, { error: 'body too large' });
       const { messages, tools, model, provider } = JSON.parse(body || '{}');
       if (!Array.isArray(messages)) return send(res, 400, { error: 'messages array chahiye' });
+      const allowed = allowedFor(userId);
+      if (allowed.allowedIds !== null && !allowed.allowedIds.length) {
+        return send(res, 403, { error: 'Tumhe koi provider access nahi mila hai — admin se contact karo.' });
+      }
       // Provider filter sirf auto mode par lagta hai — specific model ki
       // choice par filter ignore hota hai (specific kabhi silently switch nahi karta).
+      // Access kabhi ignore nahi hota — chat() usko bhi enforce karta hai.
       const isAuto = !model || model === 'auto';
       if (provider && isAuto && !providers.some(p => p.id === provider)) {
         return send(res, 400, { error: `Provider "${provider}" configure nahi hai — uski KEYS Azure ke Environment variables me add karo, koi code change nahi chahiye. Configure hue providers: ${providers.map(p => p.id).join(', ') || 'koi nahi'}` });
       }
-      const out = await chat(providers, model || 'auto', messages, tools, provider && isAuto ? provider : null);
+      if (provider && isAuto && allowed.allowedIds !== null && !allowed.allowedIds.includes(provider)) {
+        return send(res, 403, { error: `Provider "${provider}" ka access tumhe nahi mila hai — admin se contact karo.` });
+      }
+      const out = await chat(providers, model || 'auto', messages, tools, provider && isAuto ? provider : null, allowed);
       console.log(`served: ${userId} -> ${out.provider}/${out.model}`);
       return send(res, 200, out.message);
     }
@@ -129,7 +174,8 @@ const server = http.createServer(async (req, res) => {
     return send(res, 404, { error: 'not found' });
   } catch (e) {
     console.log('error:', e.message);
-    return send(res, 500, { error: e.message });
+    // chat() se aayi status wali galti (jaise access denial = 403) wahi status rakhti hai.
+    return send(res, e.status || 500, { error: e.message });
   }
 });
 
