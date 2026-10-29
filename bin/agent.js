@@ -13,6 +13,7 @@ import path from 'node:path';
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DEFAULT_SERVER_URL } from '../lib/defaults.js';
+import { randomQuote, formatQuote, listCategories, quotesIn } from '../lib/quotes.js';
 
 const execAsync = promisify(exec);
 
@@ -35,6 +36,8 @@ Usage:
 Chat me shortcuts:
   /model <name|number>   model badlo (bina arg ke list dikhegi)
   /models                available models dekho
+  /read <file>           file padho aur usko agle jawab ke liye AI ko do
+  /quotes [category]     ek quote dikhao (categories: /quotes list)
   /clear                 chat history saaf karo
   /logout                logout karke band karo
   /help                  ye list dikhao
@@ -70,7 +73,7 @@ if (args.includes('--logout')) {
 let TOKEN = null;
 let USER_ID = null;
 let MODEL = argVal('-m') || argVal('--model') || 'auto';
-const SYSTEM_MSG = { role: 'system', content: 'Tu ek terminal coding agent hai. Task ke liye tools use kar: file padh, likh, list kar, command chala. Kaam hone par seedha jawab de.' };
+const SYSTEM_MSG = { role: 'system', content: `Tu ek terminal coding agent hai. Task ke liye tools use kar: file padh, likh, list kar, command chala. Kaam hone par seedha jawab de. Working directory: ${process.cwd()}. IMPORTANT: agar user kisi file ka naam le (jaise excep.java, Counter.java), to bina clarification pooche TURANT read_file tool call kar ke wo file padh, phir usi par kaam kar. Sirf tab poochh kaunsi file chahiye jab user ne koi file ka naam hi nahi liya ho. Tool chalate waqt koi debug line mat chhap.` };
 let messages = [SYSTEM_MSG];
 let state = 'boot'; // boot | id | password | chat
 let pendingId = '';
@@ -161,6 +164,32 @@ async function processChatLine(line, showPrompt = true) {
     if (cmd === '/help') { console.log(HELP_TEXT); }
     else if (cmd === '/clear') { messages = [SYSTEM_MSG]; console.log('Chat clear ho gaya.'); }
     else if (cmd === '/models') { await showModels(); }
+    else if (cmd === '/read') {
+      if (!arg) { console.log('Usage: /read <file>  (jaise: /read excep.java)'); }
+      else {
+        try {
+          const full = fs.readFileSync(arg, 'utf8');
+          const shown = full.slice(0, 8000);
+          console.log(`--- ${arg} ---`);
+          console.log(shown);
+          if (full.length > 8000) console.log('--- (8000 chars tak dikhaya gaya hai) ---');
+          else console.log(`--- end of ${arg} ---`);
+          messages.push({ role: 'user', content: `File ${arg} ka content:\n${shown}` });
+          console.log('File AI ko de di gayi hai. Ab isi file ke baare me sawaal poochho.');
+        } catch (e) { console.log('File nahi padh paya:', e.message); }
+      }
+    }
+    else if (cmd === '/quotes' || cmd === '/quote') {
+      if (arg === 'list') {
+        for (const c of listCategories()) console.log(`  ${c} (${quotesIn(c).length})`);
+      } else if (!arg) {
+        console.log(formatQuote(randomQuote()));
+      } else {
+        const q = randomQuote(arg);
+        if (!q) console.log(`Category "${arg}" nahi mili. Categories dekhne ke liye: /quotes list`);
+        else console.log(formatQuote(q));
+      }
+    }
     else if (cmd === '/model') {
       const list = await showModels();
       if (!arg) { console.log('Badalne ke liye: /model <name> ya /model <number>'); }
@@ -187,7 +216,11 @@ async function processChatLine(line, showPrompt = true) {
       if (!msg.tool_calls) { console.log('\nAI:', msg.content, '\n'); break; }
       for (const tc of msg.tool_calls) {
         const targs = JSON.parse(tc.function.arguments || '{}');
-        console.log(`[tool] ${tc.function.name}(${JSON.stringify(targs).slice(0, 120)})`);
+        if (tc.function.name === 'read_file') console.log(`→ reading ${targs.path}`);
+        else if (tc.function.name === 'write_file') console.log(`→ writing ${targs.path}`);
+        else if (tc.function.name === 'list_files') console.log(`→ listing ${targs.dir || '.'}`);
+        else if (tc.function.name === 'run_command') console.log(`→ running ${String(targs.command || '').slice(0, 80)}`);
+        else console.log(`→ ${tc.function.name}`);
         const out = await runTool(tc.function.name, targs);
         messages.push({ role: 'tool', tool_call_id: tc.id, content: String(out) });
       }
@@ -201,6 +234,7 @@ async function processChatLine(line, showPrompt = true) {
 async function startChat() {
   state = 'chat';
   console.log(`dhanda shuru (user: ${USER_ID}, default model: auto = pehla available provider). Chat me /help likh ke shortcuts dekho. Nikalne ke liye: /exit`);
+  console.log(`Working directory: ${process.cwd()}`);
   const queued = queuedLines.splice(0);
   for (const l of queued) await processChatLine(l, false);
   rl.setPrompt('dhanda> ');
