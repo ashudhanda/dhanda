@@ -3,12 +3,20 @@
 //   node scripts/users.js add <id>      (password poochha jayega, do baar)
 //   node scripts/users.js remove <id>
 //   node scripts/users.js list          (sirf ids dikhengi, password/hash kabhi nahi)
+//   node scripts/users.js access <id> <provider1,provider2,...>   (grants set/overwrite karo)
+//   node scripts/users.js access <id> list   (us user ki grants dikhao)
+//   node scripts/users.js access <id> clear  (us user ki grants hatao)
+// Access file me sirf provider ids hote hain — keys kabhi nahi. Grants bina
+// restart ke lagti hain (server har /chat aur /models par file dobara padhta hai).
+// Admin (DHANDA_ADMIN_USER, warna DHANDA_BOOTSTRAP_USER) ko access file ki
+// zaroorat nahi — wo hamesha saare configured providers use kar sakta hai.
 
 import fs from 'node:fs';
-import { loadUsers, saveUsers, hashPassword } from '../lib/auth.js';
+import { loadUsers, saveUsers, loadAccess, saveAccess, hashPassword } from '../lib/auth.js';
 
 const FILE = process.env.DHANDA_USERS_FILE || './users.json';
-const [cmd, id] = process.argv.slice(2);
+const ACCESS = process.env.DHANDA_ACCESS_FILE || './user-access.json';
+const [cmd, id, arg] = process.argv.slice(2);
 
 // TTY par: raw mode me char-by-char padho, kuch echo nahi hota.
 // Piped input par: poora stdin ek baar me padho (do lines = do passwords).
@@ -67,7 +75,27 @@ if (cmd === 'add') {
 } else if (cmd === 'list') {
   const ids = Object.keys(loadUsers(FILE));
   console.log(ids.length ? ids.join('\n') : '(koi user nahi)');
+} else if (cmd === 'access') {
+  if (!id) { console.log('Usage: node scripts/users.js access <id> <provider1,provider2,...> | list | clear'); process.exit(1); }
+  const access = loadAccess(ACCESS);
+  if (arg === 'list') {
+    const grants = access[id];
+    console.log(grants && grants.length ? grants.join('\n') : `(koi access nahi — user "${id}" ko koi provider nahi milega)`);
+  } else if (arg === 'clear') {
+    delete access[id];
+    saveAccess(ACCESS, access);
+    console.log(`User "${id}" ki access hata di gayi.`);
+  } else if (arg) {
+    const grants = arg.split(',').map(s => s.trim()).filter(Boolean);
+    if (!loadUsers(FILE)[id]) console.log(`Warning: user "${id}" abhi users file me nahi hai — grant phir bhi save ho gayi hai.`);
+    access[id] = grants;
+    saveAccess(ACCESS, access);
+    console.log(`User "${id}" ki access set ho gayi: ${grants.join(', ') || '(koi nahi)'}`);
+  } else {
+    console.log('Usage: node scripts/users.js access <id> <provider1,provider2,...> | list | clear');
+    process.exit(1);
+  }
 } else {
-  console.log('Usage: node scripts/users.js add <id> | remove <id> | list');
+  console.log('Usage: node scripts/users.js add <id> | remove <id> | list | access <id> <providers...> | list | clear');
   process.exit(1);
 }
