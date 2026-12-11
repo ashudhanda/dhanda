@@ -17,7 +17,7 @@ import {
 import {
   readClipboardImage, parseClipboardOutput, isNewClipboardImage, buildImageMessageContent, stripImagesFromMessages,
 } from '../lib/clipboard.js';
-import { buildProviders, chat, messageHasImage, getVisionModels } from '../lib/providers.js';
+import { buildProviders, chat, messageHasImage, getVisionModels, keysFor, normalizeUserId } from '../lib/providers.js';
 
 const execFileAsync = promisify(execFile);
 const tempHome = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dhanda-test-home-'));
@@ -203,7 +203,100 @@ test('vision: DHANDA_VISION_MODELS env override karta hai', () => {
   assert.deepEqual(getVisionModels({}), ['gemini/gemini-3.8-flash', 'openrouter/google/gemma-4-31b-it:free']);
 });
 
-// ---- 4. CLI still works ----
+// ---- 4. Per-user API keys (admin Azure me set karta hai) ----
+
+function stubFetchAuth() {
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    const body = JSON.parse(String(opts.body || '{}'));
+    calls.push({ url, model: body.model, auth: opts.headers?.Authorization || '' });
+    return { ok: true, json: async () => ({ choices: [{ message: { role: 'assistant', content: 'seen it' } }] }) };
+  };
+  return { calls, restore: () => { globalThis.fetch = originalFetch; } };
+}
+
+const perUserEnv = {
+  GEMINI_KEYS: 'gemini-shared-key',
+  GEMINI_KEYS_ADMIN: 'gemini-admin-key',
+  GEMINI_KEYS_ABHISHEK: 'gemini-abhishek-key',
+  GEMINI_KEYS_ADARSH: 'gemini-adarsh-key-1,gemini-adarsh-key-2',
+  GEMINI_MODELS: 'gemini-3.8-flash',
+};
+
+test('per-user keys: buildProviders apni key parse karta hai, ADMIN alag rehta hai', () => {
+  const providers = buildProviders(perUserEnv);
+  const gemini = providers.find(p => p.id === 'gemini');
+  assert.ok(gemini, 'gemini provider hona chahiye');
+  assert.deepEqual(gemini.keys, ['gemini-shared-key']);
+  assert.deepEqual(gemini.adminKeys, ['gemini-admin-key']);
+  assert.deepEqual(gemini.perUserKeys.ABHISHEK, ['gemini-abhishek-key']);
+  assert.deepEqual(gemini.perUserKeys.ADARSH, ['gemini-adarsh-key-1', 'gemini-adarsh-key-2']);
+  assert.equal(gemini.perUserKeys.ADMIN, undefined, 'ADMIN pool per-user map me nahi aana chahiye');
+  assert.equal(normalizeUserId('abhishek'), 'ABHISHEK');
+  assert.equal(normalizeUserId('Ashu-1'), 'ASHU_1');
+});
+
+test('per-user keys: apni key ho to SIRF wahi use hoti hai, shared kabhi nahi', async () => {
+  const { calls, restore } = stubFetchAuth();
+  try {
+    const providers = buildProviders(perUserEnv);
+    const out = await chat(providers, 'gemini-3.8-flash', [{ role: 'user', content: 'hello' }], [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'abhishek' });
+    assert.equal(out.provider, 'gemini');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].auth, 'Bearer gemini-abhishek-key');
+  } finally { restore(); }
+});
+
+test('per-user keys: dusre person ki key kabhi use nahi hoti', async () => {
+  const { calls, restore } = stubFetchAuth();
+  try {
+    const providers = buildProviders(perUserEnv);
+    await chat(providers, 'gemini-3.8-flash', [{ role: 'user', content: 'hello' }], [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'adarsh' });
+    assert.equal(calls[0].auth, 'Bearer gemini-adarsh-key-1');
+    assert.doesNotMatch(calls[0].auth, /abhishek|shared|admin/);
+  } finally { restore(); }
+});
+
+test('per-user keys: apni key na ho to shared pool use hota hai, admin key nahi', async () => {
+  const { calls, restore } = stubFetchAuth();
+  try {
+    const providers = buildProviders(perUserEnv);
+    await chat(providers, 'gemini-3.8-flash', [{ role: 'user', content: 'hello' }], [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'ashish' });
+    assert.equal(calls[0].auth, 'Bearer gemini-shared-key');
+  } finally { restore(); }
+});
+
+test('per-user keys: admin ko admin+shared milta hai, apni key ho to sirf wahi', async () => {
+  const providers = buildProviders(perUserEnv);
+  const gemini = providers.find(p => p.id === 'gemini');
+  assert.deepEqual(keysFor(gemini, 'ashish', true).keys, ['gemini-admin-key', 'gemini-shared-key']);
+  assert.deepEqual(keysFor(gemini, 'abhishek', true).keys, ['gemini-abhishek-key']);
+  assert.deepEqual(keysFor(gemini, 'ashish', false).keys, ['gemini-shared-key']);
+});
+
+test('per-user keys: shared key bilkul na ho, sirf apni key ho, tab bhi provider chalta hai', async () => {
+  const { calls, restore } = stubFetchAuth();
+  try {
+    const providers = buildProviders({ GEMINI_KEYS_ABHISHEK: 'gemini-abhishek-key', GEMINI_MODELS: 'gemini-3.8-flash' });
+    assert.ok(providers.find(p => p.id === 'gemini'), 'sirf apni key par provider gayab nahi hona chahiye');
+    await chat(providers, 'gemini-3.8-flash', [{ role: 'user', content: 'hello' }], [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'abhishek' });
+    assert.equal(calls[0].auth, 'Bearer gemini-abhishek-key');
+  } finally { restore(); }
+});
+
+test('per-user keys: vision (screenshot) bhi apni key se jata hai', async () => {
+  const { calls, restore } = stubFetchAuth();
+  try {
+    const providers = buildProviders(perUserEnv);
+    const imageMsg = [{ role: 'user', content: buildImageMessageContent('ye kya hai?', { dataUrl: 'data:image/jpeg;base64,xxx' }) }];
+    const out = await chat(providers, 'auto', imageMsg, [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'abhishek' });
+    assert.equal(out.provider, 'gemini');
+    assert.equal(calls[0].auth, 'Bearer gemini-abhishek-key');
+  } finally { restore(); }
+});
+
+// ---- 5. CLI still works ----
 
 test('CLI: --help me naye commands dikhte hain aur purane bhi hain', async () => {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
