@@ -63,15 +63,16 @@ Yaad rakhta hai: current task (ek line), facts, open todos, files read/written, 
 ```
 `/delete confirm` session directory ke saath project memory bhi delete karta hai.
 
-## Screenshot — clipboard auto-detect (v0.5.0, Windows-first)
+## Screenshot — clipboard auto-detect (v0.5.0, multi-screenshot v0.7.0, Windows-first)
 
 1. Windows par `Win+Shift+S` se screenshot copy karo.
-2. Dhanda prompt se pehle clipboard check karta hai aur bolega: `Screenshot detected in clipboard`.
-3. Agla message type karo — screenshot uske saath attach ho jayega. Ignore karna ho to `/skipshot` likho.
+2. Dhanda background me har 1 second me clipboard check karta hai aur bolega: `Screenshot 1 attached`.
+3. Lagatar aur screenshot lo — jaise ek ke baad ek 4 screenshot — sab queue me judte jayenge: `Screenshot 2 attached`, `Screenshot 3 attached`, `Screenshot 4 attached`. Zyada se zyada 8 ek message me.
+4. Message type karke bhejo — sab screenshots ek hi message me, order ke saath attach hongi, aur jawab sabko ek saath dekh ke aayega. Ignore karna ho to `/skipshot` likho, saari pending screenshots hat jayengi.
 
-Clipboard image PowerShell (`Get-Clipboard -Format Image`) se li jati hai aur .NET se 1280px / JPEG q72 tak shrink hoti hai, taaki request server ke 2 MB body limit ke andar rahe. Image sirf pehli baar bheji jati hai — history me uski jagah ek note rehta hai, taaki baad ke turns me wahi image dobara na jaye. Band karna ho to `DHANDA_NO_CLIPBOARD=1` set karo. Non-Windows par ye feature chupchaap band rehta hai, chat normal chalti hai.
+Clipboard image PowerShell (`Get-Clipboard -Format Image`) se li jati hai aur .NET se 1280px / JPEG q68 tak shrink hoti hai, taaki 4 screenshots wali request bhi server ke 5 MB body limit ke andar rahe aur fast jaye. Images sirf pehli baar bheji jati hain — history me unki jagah ek note rehta hai, taaki baad ke turns me wahi images dobara na jayein. Band karna ho to `DHANDA_NO_CLIPBOARD=1` set karo. Non-Windows par ye feature chupchaap band rehta hai, chat normal chalti hai.
 
-Server side: screenshot wala message sirf vision-capable model ko jata hai (default: `gemini/gemini-3.8-flash`, phir `openrouter/google/gemma-4-31b-it:free`). Azure par `DHANDA_VISION_MODELS` env var se override karo — us provider ki KEYS bhi set honi chahiye. Koi vision model configure na ho to saaf error milta hai, text-only model par chupchaap switch nahi hota. Specific text-only model (`/model muse-spark-1.3`) + screenshot = saaf error.
+Server side: screenshot wala message **sirf vision-capable model ko** jata hai, text-only model ko kabhi nahi (default: `gemini/gemini-3.8-flash`, phir `openrouter/google/gemma-4-31b-it:free`). 4 screenshots hon to chaaron ek hi vision request me jati hain, alag-alag request nahi banti — isliye jawab fast aata hai aur model sabko ek saath dekhta hai. Azure par `DHANDA_VISION_MODELS` env var se override karo — us provider ki KEYS bhi set honi chahiye. Koi vision model configure na ho to saaf error milta hai, text-only model par chupchaap switch nahi hota. Specific text-only model (`/model muse-spark-1.3`) + screenshot = saaf error.
 
 ## Chat me shortcuts
 
