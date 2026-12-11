@@ -16,6 +16,7 @@ import {
 } from '../lib/memory.js';
 import {
   readClipboardImage, parseClipboardOutput, isNewClipboardImage, buildImageMessageContent, stripImagesFromMessages,
+  enqueueScreenshot, MAX_PENDING_SCREENSHOTS,
 } from '../lib/clipboard.js';
 import { buildProviders, chat, messageHasImage, getVisionModels, keysFor, normalizeUserId } from '../lib/providers.js';
 
@@ -296,7 +297,77 @@ test('per-user keys: vision (screenshot) bhi apni key se jata hai', async () => 
   } finally { restore(); }
 });
 
-// ---- 5. CLI still works ----
+// ---- 5. Multi-screenshot (lagatar 4 screenshot ek saath) ----
+
+const shot = (n) => ({ hash: `hash-${n}`, dataUrl: `data:image/jpeg;base64,shot${n}` });
+
+test('multi-screenshot: queue me lagatar 4 judte hain, wahi image dobara nahi', () => {
+  let queue = [];
+  for (const n of [1, 2, 3, 4]) {
+    const r = enqueueScreenshot(queue, shot(n));
+    assert.equal(r.added, true);
+    queue = r.queue;
+  }
+  assert.equal(queue.length, 4);
+  assert.deepEqual(queue.map(s => s.hash), ['hash-1', 'hash-2', 'hash-3', 'hash-4']);
+  const dup = enqueueScreenshot(queue, shot(4));
+  assert.equal(dup.added, false);
+  assert.equal(dup.queue.length, 4);
+});
+
+test('multi-screenshot: queue cap se zyada nahi badhti', () => {
+  let queue = [];
+  for (let n = 1; n <= MAX_PENDING_SCREENSHOTS; n++) queue = enqueueScreenshot(queue, shot(n)).queue;
+  const extra = enqueueScreenshot(queue, shot(99));
+  assert.equal(extra.added, false);
+  assert.equal(extra.full, true);
+  assert.equal(extra.queue.length, MAX_PENDING_SCREENSHOTS);
+  assert.ok(MAX_PENDING_SCREENSHOTS >= 4, 'kam se kam 4 screenshot ek saath attach hone chahiye');
+});
+
+test('multi-screenshot: 4 images ek message me order ke saath attach hoti hain', () => {
+  const content = buildImageMessageContent('ye chaaron error dekho', [shot(1), shot(2), shot(3), shot(4)]);
+  const images = content.filter(p => p.type === 'image_url');
+  assert.equal(images.length, 4);
+  assert.deepEqual(images.map(p => p.image_url.url), [shot(1).dataUrl, shot(2).dataUrl, shot(3).dataUrl, shot(4).dataUrl]);
+  assert.match(content[0].text, /ye chaaron error dekho/);
+  assert.match(content[0].text, /4 screenshots attached below, in order/);
+  assert.equal(messageHasImage([{ role: 'user', content }]), true);
+  // Ek screenshot wala purana format waisa hi rehta hai.
+  const single = buildImageMessageContent('ye kya hai?', shot(1));
+  assert.equal(single.length, 2);
+  assert.equal(single[1].type, 'image_url');
+});
+
+test('multi-screenshot: history strip me count rehta hai, images dobara nahi jati', () => {
+  const content = buildImageMessageContent('ye chaaron dekho', [shot(1), shot(2), shot(3), shot(4)]);
+  const stripped = stripImagesFromMessages([{ role: 'user', content }]);
+  assert.equal(typeof stripped[0].content, 'string');
+  assert.match(stripped[0].content, /4 screenshots were attached/);
+  assert.doesNotMatch(stripped[0].content, /base64,shot/);
+});
+
+test('multi-screenshot: 4 images wali request sirf vision model ko jati hai, text-only ko kabhi nahi', async () => {
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    const body = JSON.parse(String(opts.body || '{}'));
+    const imageCount = body.messages.reduce((n, m) => n + (Array.isArray(m.content) ? m.content.filter(p => p.type === 'image_url').length : 0), 0);
+    calls.push({ url, model: body.model, imageCount });
+    return { ok: true, json: async () => ({ choices: [{ message: { role: 'assistant', content: 'sab dekha' } }] }) };
+  };
+  try {
+    const providers = buildProviders(visionEnv);
+    const content = buildImageMessageContent('ye chaaron error dekho', [shot(1), shot(2), shot(3), shot(4)]);
+    const out = await chat(providers, 'auto', [{ role: 'user', content }], [], null, { allowedIds: null, isAdmin: true });
+    assert.equal(out.provider, 'gemini', 'screenshot ho to vision provider hi aana chahiye, meta/text-only nahi');
+    assert.equal(out.model, 'gemini-3.8-flash');
+    assert.equal(calls.length, 1, 'ek hi fast vision call honi chahiye, text models par try nahi');
+    assert.equal(calls[0].imageCount, 4, 'chaaron images ek hi request me jani chahiye');
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+// ---- 6. CLI still works ----
 
 test('CLI: --help me naye commands dikhte hain aur purane bhi hain', async () => {
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
