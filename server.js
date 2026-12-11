@@ -150,14 +150,21 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/chat') {
       if (!chatRateOk(userId)) return send(res, 429, { error: 'rate limit: thoda ruk ke try karo' });
       const body = await readBody(req);
-      if (body.length > 2_000_000) return send(res, 413, { error: 'body too large' });
+      // 5,000,000 bytes — ek saath 4 (zyada se zyada 8) screenshot attach
+      // ho sakein, isliye purani 2 MB limit badhai gayi hai. CLI image ko
+      // pehle shrink karta hai, isliye aam taur par body isse chhoti rehti hai.
+      if (body.length > 5_000_000) return send(res, 413, { error: 'body too large' });
       const { messages, tools, model, provider } = JSON.parse(body || '{}');
       if (!Array.isArray(messages)) return send(res, 400, { error: 'messages array chahiye' });
       // Image content sirf array form me aata hai (text + image_url parts) —
-      // galat shape ho to 400, warna provider ko pass kar do. Body limit
-      // 2,000,000 bytes wahi rehta hai; CLI image ko pehle shrink karta hai.
+      // galat shape ho to 400, warna provider ko pass kar do.
       const badContent = messages.some((m) => m && typeof m.content !== 'string' && !Array.isArray(m.content));
       if (badContent) return send(res, 400, { error: 'message content string ya array hona chahiye' });
+      // Ek request me zyada se zyada 8 images — usse zyada vision cost aur
+      // body dono bekaar badhte hain. Screenshot ho to chat() request ko
+      // sirf vision model ko bhejta hai, text-only ko kabhi nahi.
+      const imageCount = messages.reduce((n, m) => n + (Array.isArray(m.content) ? m.content.filter((p) => p && p.type === 'image_url').length : 0), 0);
+      if (imageCount > 8) return send(res, 400, { error: 'Ek message me zyada se zyada 8 screenshots attach ho sakte hain — kam karke bhejo.' });
       const hasImage = messageHasImage(messages);
       const allowed = allowedFor(userId);
       if (allowed.allowedIds !== null && !allowed.allowedIds.length) {
@@ -174,7 +181,7 @@ const server = http.createServer(async (req, res) => {
         return send(res, 403, { error: `Provider "${provider}" ka access tumhe nahi mila hai — admin se contact karo.` });
       }
       const out = await chat(providers, model || 'auto', messages, tools, provider && isAuto ? provider : null, allowed);
-      console.log(`served: ${userId} -> ${out.provider}/${out.model}${hasImage ? ' (image)' : ''}`);
+      console.log(`served: ${userId} -> ${out.provider}/${out.model}${hasImage ? ` (${imageCount} image${imageCount > 1 ? 's' : ''})` : ''}`);
       return send(res, 200, out.message);
     }
 
