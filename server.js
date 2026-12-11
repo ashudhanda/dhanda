@@ -40,7 +40,7 @@ if (bootstrapUser && bootstrapPass) {
   }
 }
 
-console.log('Providers:', providers.map(p => `${p.id} (${p.keys.length} keys, ${p.models.length} models)`).join(' | ') || 'koi nahi');
+console.log('Providers:', providers.map(p => `${p.id} (${p.keys.length} shared keys, ${Object.keys(p.perUserKeys || {}).length} users with own keys, ${p.models.length} models)`).join(' | ') || 'koi nahi');
 console.log('Users:', Object.keys(loadUsers(USERS_FILE)).join(', ') || '(koi nahi — pehle node scripts/users.js add <id> chalao)');
 
 function send(res, code, obj) {
@@ -80,13 +80,14 @@ function authedToken(req) {
 }
 
 // Access fresh padho (har request par) taaki admin ki grant bina restart ke chale.
-// Returns { allowedIds, isAdmin }: allowedIds null = koi restriction nahi.
+// Returns { allowedIds, isAdmin, userId }: allowedIds null = koi restriction nahi.
+// userId chat() ko chahiye — usi se us person ki apni API key chunti hai.
 function allowedFor(userId) {
-  if (!ADMIN_USER) return { allowedIds: null, isAdmin: false };
-  if (userId === ADMIN_USER) return { allowedIds: null, isAdmin: true };
+  if (!ADMIN_USER) return { allowedIds: null, isAdmin: false, userId };
+  if (userId === ADMIN_USER) return { allowedIds: null, isAdmin: true, userId };
   const grants = loadAccess(ACCESS_FILE)[userId];
-  if (!Array.isArray(grants)) return { allowedIds: [], isAdmin: false };
-  return { allowedIds: grants, isAdmin: false };
+  if (!Array.isArray(grants)) return { allowedIds: [], isAdmin: false, userId };
+  return { allowedIds: grants, isAdmin: false, userId };
 }
 
 async function readBody(req) {
