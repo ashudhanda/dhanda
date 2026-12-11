@@ -8,8 +8,9 @@
   },
   "name": "dhanda",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/dhanda.test.mjs"
   },
   "type": "module",
-  "version": "0.4.0"
+  "version": "0.5.0"
 }
