@@ -3,7 +3,7 @@
 // Users sirf admin banata hai: node scripts/users.js add <id>   (server par chalao)
 
 import http from 'node:http';
-import { buildProviders, listModels, chat } from './lib/providers.js';
+import { buildProviders, listModels, chat, messageHasImage } from './lib/providers.js';
 import { loadUsers, saveUsers, loadSessions, saveSessions, createSession, validateSession, deleteSessionsForUser, deleteSession, loadAccess, verifyPassword, hashPassword } from './lib/auth.js';
 
 const PORT = process.env.PORT || 3000;
@@ -152,6 +152,12 @@ const server = http.createServer(async (req, res) => {
       if (body.length > 2_000_000) return send(res, 413, { error: 'body too large' });
       const { messages, tools, model, provider } = JSON.parse(body || '{}');
       if (!Array.isArray(messages)) return send(res, 400, { error: 'messages array chahiye' });
+      // Image content sirf array form me aata hai (text + image_url parts) —
+      // galat shape ho to 400, warna provider ko pass kar do. Body limit
+      // 2,000,000 bytes wahi rehta hai; CLI image ko pehle shrink karta hai.
+      const badContent = messages.some((m) => m && typeof m.content !== 'string' && !Array.isArray(m.content));
+      if (badContent) return send(res, 400, { error: 'message content string ya array hona chahiye' });
+      const hasImage = messageHasImage(messages);
       const allowed = allowedFor(userId);
       if (allowed.allowedIds !== null && !allowed.allowedIds.length) {
         return send(res, 403, { error: 'Tumhe koi provider access nahi mila hai — admin se contact karo.' });
@@ -167,7 +173,7 @@ const server = http.createServer(async (req, res) => {
         return send(res, 403, { error: `Provider "${provider}" ka access tumhe nahi mila hai — admin se contact karo.` });
       }
       const out = await chat(providers, model || 'auto', messages, tools, provider && isAuto ? provider : null, allowed);
-      console.log(`served: ${userId} -> ${out.provider}/${out.model}`);
+      console.log(`served: ${userId} -> ${out.provider}/${out.model}${hasImage ? ' (image)' : ''}`);
       return send(res, 200, out.message);
     }
 
