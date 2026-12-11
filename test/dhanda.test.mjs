@@ -1,0 +1,215 @@
+// Dhanda upgrade tests — node --test se chalao:  npm test
+// Koi network, koi key, koi Azure nahi — fetch stub hai, HOME temp hai.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import {
+  createEmptyMemory, loadProjectMemory, saveProjectMemory, addFact,
+  recordTurn, recordScreenshot, updateTaskFromMessage, extractFromUserMessage,
+  buildMemoryBlock, formatMemory, memoryFilePath,
+} from '../lib/memory.js';
+import {
+  readClipboardImage, parseClipboardOutput, isNewClipboardImage, buildImageMessageContent, stripImagesFromMessages,
+} from '../lib/clipboard.js';
+import { buildProviders, chat, messageHasImage, getVisionModels } from '../lib/providers.js';
+
+const execFileAsync = promisify(execFile);
+const tempHome = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dhanda-test-home-'));
+const tempCwd = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dhanda-test-proj-'));
+
+// ---- 1. Context memory ----
+
+test('memory save/load round-trip: task, facts, files aur turns wapas milte hain', () => {
+  const home = tempHome();
+  const cwd = tempCwd();
+  let memory = createEmptyMemory(cwd);
+  memory = updateTaskFromMessage(memory, 'fix the login bug in server.js');
+  memory = addFact(memory, 'DHT22 D2 par hai');
+  memory = recordTurn(memory, 'fix the login bug', 'fixed it');
+  assert.equal(saveProjectMemory(memory, home), true);
+  assert.equal(fs.existsSync(memoryFilePath(cwd, home)), true);
+  const loaded = loadProjectMemory(cwd, home);
+  assert.equal(loaded.task, 'fix the login bug in server.js');
+  assert.deepEqual(loaded.facts, ['DHT22 D2 par hai']);
+  assert.equal(loaded.recentTurns.length, 1);
+  assert.equal(loaded.recentTurns[0].user, 'fix the login bug');
+});
+
+test('memory: alag project ka cwd alag file banata hai', () => {
+  const home = tempHome();
+  const fileA = memoryFilePath('/tmp/proj-a', home);
+  const fileB = memoryFilePath('/tmp/proj-b', home);
+  assert.notEqual(fileA, fileB);
+  assert.equal(loadProjectMemory('/tmp/proj-a', home).projectName, 'proj-a');
+});
+
+test('memory: caps — 15 facts me se sirf last 10, 10 turns me se last 6', () => {
+  let memory = createEmptyMemory('/tmp/proj-cap');
+  for (let i = 0; i < 15; i++) memory = addFact(memory, `fact ${i}`);
+  assert.equal(memory.facts.length, 10);
+  assert.equal(memory.facts[0], 'fact 5');
+  for (let i = 0; i < 10; i++) memory = recordTurn(memory, `q${i}`, `a${i}`);
+  assert.equal(memory.recentTurns.length, 6);
+  assert.equal(memory.recentTurns[0].user, 'q4');
+  let shots = memory;
+  for (let i = 0; i < 5; i++) shots = recordScreenshot(shots, `shot ${i}`);
+  assert.equal(shots.screenshots.length, 3);
+  assert.equal(shots.screenshots[0].summary, 'shot 2');
+});
+
+test('memory: "hi" task nahi banta, "fix ..." task banta hai', () => {
+  const empty = createEmptyMemory('/tmp/proj-task');
+  assert.equal(updateTaskFromMessage(empty, 'hi').task, '');
+  assert.equal(updateTaskFromMessage(empty, 'fix the login bug').task, 'fix the login bug');
+  assert.equal(updateTaskFromMessage(empty, 'working on mushroom chamber dashboard').task, 'mushroom chamber dashboard');
+});
+
+test('memory: "remember that ..." se fact, "TODO: ..." se todo', () => {
+  let memory = createEmptyMemory('/tmp/proj-extract');
+  memory = extractFromUserMessage(memory, 'remember that gas threshold is 500\nTODO: test the buzzer');
+  assert.deepEqual(memory.facts, ['gas threshold is 500']);
+  assert.deepEqual(memory.todos, ['test the buzzer']);
+});
+
+test('memory: khaali memory ka block khaali, bhari memory ka block chhota', () => {
+  assert.equal(buildMemoryBlock(createEmptyMemory('/tmp/proj-empty')), '');
+  let memory = createEmptyMemory('/tmp/proj-full');
+  memory = updateTaskFromMessage(memory, 'fix the login bug');
+  memory = addFact(memory, 'DHT22 D2 par hai');
+  const block = buildMemoryBlock(memory);
+  assert.match(block, /fix the login bug/);
+  assert.match(block, /DHT22 D2 par hai/);
+  assert.ok(block.length < 2000, 'context block 2000 chars se chhota hona chahiye');
+  assert.match(formatMemory(memory), /Project: proj-full/);
+});
+
+// ---- 2. Clipboard ----
+
+test('clipboard: Linux par readClipboardImage null deta hai, crash nahi karta', async () => {
+  if (process.platform === 'win32') return; // Windows par asli clipboard test manual hai
+  assert.equal(await readClipboardImage(), null);
+});
+
+test('clipboard: parseClipboardOutput — valid JSON ok, kharab output null', () => {
+  const parsed = parseClipboardOutput('{"path":"C:\\\\temp\\\\x.jpg","bytes":123}');
+  assert.equal(parsed.path, 'C:\\temp\\x.jpg');
+  assert.equal(parsed.bytes, 123);
+  assert.equal(parseClipboardOutput(''), null);
+  assert.equal(parseClipboardOutput('not json'), null);
+});
+
+test('clipboard: naya hash hi naya mana jata hai', () => {
+  assert.equal(isNewClipboardImage('abc', null), true);
+  assert.equal(isNewClipboardImage('abc', 'abc'), false);
+  assert.equal(isNewClipboardImage('', 'abc'), false);
+});
+
+test('clipboard: image message content OpenAI format me banta hai', () => {
+  const content = buildImageMessageContent('ye error kya hai?', { dataUrl: 'data:image/jpeg;base64,xxx' });
+  assert.equal(content[0].type, 'text');
+  assert.equal(content[1].type, 'image_url');
+  assert.equal(content[1].image_url.url, 'data:image/jpeg;base64,xxx');
+  assert.equal(messageHasImage([{ role: 'user', content }]), true);
+  assert.equal(messageHasImage([{ role: 'user', content: 'plain text' }]), false);
+});
+
+test('clipboard: stripImagesFromMessages image hatata hai, text bachata hai', () => {
+  const messages = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: buildImageMessageContent('ye error kya hai?', { dataUrl: 'data:image/jpeg;base64,xxx' }) },
+    { role: 'assistant', content: 'fixed' },
+  ];
+  const stripped = stripImagesFromMessages(messages);
+  assert.equal(stripped[0].content, 'sys');
+  assert.equal(typeof stripped[1].content, 'string');
+  assert.match(stripped[1].content, /ye error kya hai\?/);
+  assert.match(stripped[1].content, /not re-sent/);
+  assert.doesNotMatch(JSON.stringify(stripped), /base64,xxx/);
+  assert.equal(stripped[2].content, 'fixed');
+});
+
+// ---- 3. Vision routing (fetch stub) ----
+
+function stubFetch() {
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    const body = JSON.parse(String(opts.body || '{}'));
+    calls.push({ url, model: body.model });
+    return { ok: true, json: async () => ({ choices: [{ message: { role: 'assistant', content: 'seen it' } }] }) };
+  };
+  return { calls, restore: () => { globalThis.fetch = originalFetch; } };
+}
+
+const visionEnv = {
+  META_KEYS: 'meta-key',
+  META_MODELS: 'muse-spark-1.3',
+  GEMINI_KEYS: 'gemini-key',
+  GEMINI_MODELS: 'gemini-3.8-flash,gemini-3.1-pro-preview',
+  OPENROUTER_KEYS: 'or-key',
+  OPENROUTER_MODELS: 'google/gemma-4-31b-it:free',
+};
+
+test('vision: image message auto mode me sirf vision model ko jata hai', async () => {
+  const { calls, restore } = stubFetch();
+  try {
+    const providers = buildProviders(visionEnv);
+    const imageMsg = [{ role: 'user', content: buildImageMessageContent('ye kya hai?', { dataUrl: 'data:image/jpeg;base64,xxx' }) }];
+    const out = await chat(providers, 'auto', imageMsg, [], null, { allowedIds: null, isAdmin: true });
+    assert.equal(out.provider, 'gemini');
+    assert.equal(out.model, 'gemini-3.8-flash');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].model, 'gemini-3.8-flash');
+  } finally { restore(); }
+});
+
+test('vision: text-only flow waisa hi hai — pehla provider (meta) try hota hai', async () => {
+  const { calls, restore } = stubFetch();
+  try {
+    const providers = buildProviders(visionEnv);
+    const out = await chat(providers, 'auto', [{ role: 'user', content: 'hello' }], [], null, { allowedIds: null, isAdmin: true });
+    assert.equal(out.provider, 'meta');
+    assert.equal(out.model, 'muse-spark-1.3');
+    assert.equal(calls[0].model, 'muse-spark-1.3');
+  } finally { restore(); }
+});
+
+test('vision: koi vision model configure na ho to saaf error, silent switch nahi', async () => {
+  const { restore } = stubFetch();
+  try {
+    const providers = buildProviders({ META_KEYS: 'meta-key', META_MODELS: 'muse-spark-1.3' });
+    const imageMsg = [{ role: 'user', content: buildImageMessageContent('ye kya hai?', { dataUrl: 'data:image/jpeg;base64,xxx' }) }];
+    await assert.rejects(() => chat(providers, 'auto', imageMsg, [], null, { allowedIds: null, isAdmin: true }), /vision model/i);
+  } finally { restore(); }
+});
+
+test('vision: specific text-only model + image = saaf error', async () => {
+  const { restore } = stubFetch();
+  try {
+    const providers = buildProviders(visionEnv);
+    const imageMsg = [{ role: 'user', content: buildImageMessageContent('ye kya hai?', { dataUrl: 'data:image/jpeg;base64,xxx' }) }];
+    await assert.rejects(() => chat(providers, 'muse-spark-1.3', imageMsg, [], null, { allowedIds: null, isAdmin: true }), /image nahi dekh sakta/i);
+  } finally { restore(); }
+});
+
+test('vision: DHANDA_VISION_MODELS env override karta hai', () => {
+  assert.deepEqual(getVisionModels({ DHANDA_VISION_MODELS: 'openrouter/google/gemma-4-31b-it:free' }), ['openrouter/google/gemma-4-31b-it:free']);
+  assert.deepEqual(getVisionModels({}), ['gemini/gemini-3.8-flash', 'openrouter/google/gemma-4-31b-it:free']);
+});
+
+// ---- 4. CLI still works ----
+
+test('CLI: --help me naye commands dikhte hain aur purane bhi hain', async () => {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const { stdout } = await execFileAsync(process.execPath, ['bin/agent.js', '--help'], { cwd: repoRoot });
+  const out = String(stdout || '');
+  for (const cmd of ['/memory', '/remember', '/skipshot', '/read', '/model', '/provider', '/clear', '/logout']) {
+    assert.match(out, new RegExp(cmd.replace('/', '\\/')), `${cmd} --help me hona chahiye`);
+  }
+});
