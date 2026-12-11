@@ -18,7 +18,7 @@ import {
   loadProjectMemory, saveProjectMemory, addFact, recordFile, recordError,
   recordScreenshot, recordTurn, extractFromUserMessage, buildMemoryBlock, formatMemory,
 } from '../lib/memory.js';
-import { readClipboardImage, isNewClipboardImage, buildImageMessageContent, stripImagesFromMessages } from '../lib/clipboard.js';
+import { readClipboardImage, isNewClipboardImage, buildImageMessageContent, stripImagesFromMessages, enqueueScreenshot, isClipboardSupported, MAX_PENDING_SCREENSHOTS } from '../lib/clipboard.js';
 
 const execAsync = promisify(exec);
 
@@ -49,7 +49,7 @@ Chat me shortcuts:
   /read <file>           file padho aur usko agle jawab ke liye AI ko do
   /memory                is project ke baare me kya yaad hai, dikhao
   /remember <fact>       ek fact hamesha ke liye yaad rakho (jaise: /remember mushroom chamber me DHT22 D2 par hai)
-  /skipshot              clipboard wali screenshot ko ignore karo (agle message me attach nahi hogi)
+  /skipshot              pending screenshots ko ignore karo (agle message me attach nahi hongi)
   /quotes [category]     ek quote dikhao (categories: /quotes list)
   /clear                 chat history saaf karo (project memory SAHI rehti hai — /memory se dekho)
   /delete                dhanda ko is PC se hatane ka 2-step tareeka dikhao
@@ -59,7 +59,9 @@ Chat me shortcuts:
 Memory: har project ki memory sirf is PC par ~/.dhanda/memory/ me save hoti hai —
   dobara kholo to bhi yaad rahega tum kis kaam par the. Project badlo to memory badal jati hai.
 Screenshot: Windows par Win+Shift+S se screenshot copy karo — Dhanda usko khud detect
-  karke agle message ke saath attach kar dega. Band karna ho to DHANDA_NO_CLIPBOARD=1 set karo.
+  karke agle message ke saath attach kar dega. Lagatar 4 screenshot bhi lo to chaaron
+  ek saath attach hongi (zyada se zyada 8), order me. Screenshot wali request sirf
+  vision model ko jati hai, text-only model ko kabhi nahi. Band karna ho to DHANDA_NO_CLIPBOARD=1 set karo.
 Rule:
   Auto mode me ek model fail ho to wahi query + context agle model ko jata hai,
   jab tak koi model jawab na de ya sab fail na ho jayein.
@@ -117,11 +119,15 @@ let MODEL = argVal('-m') || argVal('--model') || 'auto';
 let PROVIDER = null;
 // Project memory — sirf is PC par, cwd ke hisaab se. Restart ke baad bhi yaad rahe.
 let projectMemory = loadProjectMemory(process.cwd());
-// Clipboard screenshot — Win+Shift+S se copy ki hui image, agle message tak pending.
-let pendingScreenshot = null;
+// Clipboard screenshots — Win+Shift+S se copy ki hui images, agle message tak pending.
+// Lagatar kai screenshot lo to sab queue me judti jati hain (zyada se zyada 8),
+// aur ek hi message me order ke saath attach hoti hain.
+let pendingScreenshots = [];
 let lastClipboardHash = null;
-let lastClipboardCheckAt = 0;
-const CLIPBOARD_CHECK_GAP_MS = 5_000;
+let clipboardPollTimer = null;
+let clipboardPollInFlight = false;
+let clipboardFullWarned = false;
+const CLIPBOARD_POLL_MS = 1_000;
 const BASE_SYSTEM_CONTENT = `Tu ek terminal coding agent hai. Task ke liye tools use kar: file padh, likh, list kar, command chala. Kaam hone par seedha jawab de. Working directory: ${process.cwd()}. IMPORTANT: agar user kisi file ka naam le (jaise excep.java, Counter.java), to bina clarification pooche TURANT read_file tool call kar ke wo file padh, phir usi par kaam kar. Sirf tab poochh kaunsi file chahiye jab user ne koi file ka naam hi nahi liya ho. Tool chalate waqt koi debug line mat chhap.`;
 function buildSystemMessage() {
   return { role: 'system', content: BASE_SYSTEM_CONTENT + buildMemoryBlock(projectMemory) };
@@ -145,20 +151,54 @@ function saveMemory() {
   saveProjectMemory(projectMemory);
 }
 
-// Prompt se pehle clipboard check karo: nayi screenshot ho to ek baar
-// batao aur agle message ke liye pending rakho. Non-Windows par ye
-// turant null deta hai. 5 second ke andar dobara check mat karo.
-async function checkClipboardBeforePrompt() {
-  if (pendingScreenshot) return;
-  const now = Date.now();
-  if (now - lastClipboardCheckAt < CLIPBOARD_CHECK_GAP_MS) return;
-  lastClipboardCheckAt = now;
-  const shot = await readClipboardImage();
-  if (shot && isNewClipboardImage(shot.hash, lastClipboardHash)) {
-    pendingScreenshot = shot;
+// Clipboard ek baar check karo: nayi screenshot ho to queue me jodo aur
+// batao. Lagatar screenshot lene par har nayi image queue me judti hai —
+// clipboard me sirf sabse nayi image rehti hai, isliye background polling
+// zaroori hai, warna pehli screenshots kho jayengi.
+// Non-Windows par ye turant null deta hai, chat normal chalti hai.
+async function checkClipboardOnce(showPromptAfter = false) {
+  if (clipboardPollInFlight) return false;
+  clipboardPollInFlight = true;
+  try {
+    const shot = await readClipboardImage();
+    if (!shot || !isNewClipboardImage(shot.hash, lastClipboardHash)) return false;
+    // Hash hamesha update karo — /skipshot ke baad wahi image dobara na jude,
+    // aur queue full hone par bhi wahi image baar-baar try na ho.
     lastClipboardHash = shot.hash;
-    console.log('\nScreenshot detected in clipboard — agle message ke saath attach ho jayega. Ignore karne ke liye /skipshot likho.');
+    const result = enqueueScreenshot(pendingScreenshots, shot, MAX_PENDING_SCREENSHOTS);
+    pendingScreenshots = result.queue;
+    if (result.added) {
+      clipboardFullWarned = false;
+      const n = pendingScreenshots.length;
+      console.log(`\nScreenshot ${n} attached — agle message ke saath ${n === 1 ? 'ye screenshot' : `sab ${n} screenshots`} jayengi. Aur screenshot lo to wo bhi attach ho jayega. Ignore karne ke liye /skipshot likho.`);
+      if (showPromptAfter && !rl.closed) { try { rl.prompt(true); } catch { safePrompt(); } }
+      return true;
+    }
+    if (result.full && !clipboardFullWarned) {
+      clipboardFullWarned = true;
+      console.log(`\n${MAX_PENDING_SCREENSHOTS} screenshots already pending hain — pehle ye message bhejo, phir aur screenshot lo.`);
+      if (showPromptAfter && !rl.closed) { try { rl.prompt(true); } catch { safePrompt(); } }
+    }
+    return false;
+  } finally {
+    clipboardPollInFlight = false;
   }
+}
+
+// Background polling: chat khula ho tab har 1 second me clipboard dekho,
+// taaki lagatar liye gaye screenshot (jaise 4 ek ke baad ek) sab queue me
+// aa jayein aur bhejne ke waqt PowerShell ka intezaar na karna pade —
+// response fast rehta hai. Ek waqt par sirf ek check chalta hai.
+function startClipboardPolling() {
+  if (clipboardPollTimer || !isClipboardSupported()) return;
+  clipboardPollTimer = setInterval(() => {
+    if (state !== 'chat' || rl.closed) return;
+    checkClipboardOnce(true);
+  }, CLIPBOARD_POLL_MS);
+  if (typeof clipboardPollTimer.unref === 'function') clipboardPollTimer.unref();
+}
+function stopClipboardPolling() {
+  if (clipboardPollTimer) { clearInterval(clipboardPollTimer); clipboardPollTimer = null; }
 }
 
 // Password type karte waqt screen par nahi dikhta (TTY echo band, prompt + newline khule).
@@ -213,10 +253,10 @@ async function callServer(msgs) {
   const body = { messages: msgs, tools, model: MODEL };
   if (MODEL === 'auto' && PROVIDER) body.provider = PROVIDER;
   const bodyText = JSON.stringify(body);
-  // Server 2,000,000 bytes par 413 deta hai — bhejne se pehle hi roko,
-  // taaki badi screenshot + lambi history bekaar me na jaye.
-  if (bodyText.length > 1_900_000) {
-    throw new Error('Message bahut bada hai (2 MB server limit) — screenshot ke saath chhota message bhejo, ya /clear karke dobara try karo.');
+  // Server 5,000,000 bytes par 413 deta hai — bhejne se pehle hi roko,
+  // taaki badi screenshots + lambi history bekaar me na jaye.
+  if (bodyText.length > 4_900_000) {
+    throw new Error('Message bahut bada hai (5 MB server limit) — kam screenshots bhejo, ya /clear karke dobara try karo.');
   }
   const res = await fetch(SERVER + '/chat', {
     method: 'POST',
@@ -290,8 +330,11 @@ async function processChatLine(line, showPrompt = true) {
       }
     }
     else if (cmd === '/skipshot') {
-      pendingScreenshot = null;
-      console.log('Clipboard screenshot ignore kar di — agle message me attach nahi hogi.');
+      const skipped = pendingScreenshots.length;
+      pendingScreenshots = [];
+      clipboardFullWarned = false;
+      // lastClipboardHash waisa hi rehta hai, isliye wahi image dobara nahi judegi.
+      console.log(skipped ? `${skipped} pending screenshot(s) ignore kar di — agle message me attach nahi hongi.` : 'Koi pending screenshot nahi hai — kuch ignore nahi hua.');
     }
     else if (cmd === '/models') { await showModels(); }
     else if (cmd === '/read') {
@@ -395,7 +438,7 @@ async function processChatLine(line, showPrompt = true) {
       }
     }
     else console.log('Unknown command. /help likho.');
-    if (showPrompt) { await checkClipboardBeforePrompt(); safePrompt(); }
+    if (showPrompt) { await checkClipboardOnce(); safePrompt(); }
     return;
   }
 
@@ -403,22 +446,19 @@ async function processChatLine(line, showPrompt = true) {
   if (!text) { if (showPrompt) safePrompt(); return; }
   // Memory: user ne kya bola, usse task/todo/fact nikaalo (local, koi AI call nahi).
   projectMemory = extractFromUserMessage(projectMemory, text);
-  // Screenshot: pending ho to use karo; na ho to bhejne se pehle ek baar
-  // clipboard check karo — prompt ke baad copy ki hui screenshot bhi pakdi jaye.
-  let attachedScreenshot = false;
-  if (!pendingScreenshot) {
-    lastClipboardCheckAt = Date.now();
-    const shot = await readClipboardImage();
-    if (shot && isNewClipboardImage(shot.hash, lastClipboardHash)) {
-      pendingScreenshot = shot;
-      lastClipboardHash = shot.hash;
-      console.log('Screenshot detected in clipboard — is message ke saath attach kar raha hoon.');
-    }
-  }
-  if (pendingScreenshot) {
-    messages.push({ role: 'user', content: buildImageMessageContent(text, pendingScreenshot) });
-    attachedScreenshot = true;
-    pendingScreenshot = null;
+  // Screenshots: background polling se queue pehle se bhari hoti hai.
+  // Bhejne se pehle ek aakhiri check bhi karo, taaki abhi-abhi li gayi
+  // screenshot (poll se pehle wali) bhi pakdi jaye. Sab pending
+  // screenshots ek hi message me, order ke saath attach hoti hain —
+  // server inhe sirf vision model ko bhejta hai, text-only ko kabhi nahi.
+  await checkClipboardOnce();
+  let attachedCount = 0;
+  if (pendingScreenshots.length) {
+    attachedCount = pendingScreenshots.length;
+    messages.push({ role: 'user', content: buildImageMessageContent(text, pendingScreenshots) });
+    pendingScreenshots = [];
+    clipboardFullWarned = false;
+    console.log(`${attachedCount} screenshot(s) is message ke saath attach kar raha hoon — request sirf vision model ko jayegi.`);
   } else {
     messages.push({ role: 'user', content: text });
   }
@@ -451,14 +491,14 @@ async function processChatLine(line, showPrompt = true) {
     console.log('Error:', e.message);
     projectMemory = recordError(projectMemory, e.message);
   }
-  // Screenshot history me dobara mat bhejo — pehli baar use ho chuka hai,
-  // baad ke har turn me wahi image phir se bhejna token + 2 MB limit khayega.
-  if (attachedScreenshot) messages = stripImagesFromMessages(messages);
+  // Screenshots history me dobara mat bhejo — pehli baar use ho chuki hain,
+  // baad ke har turn me wahi images phir se bhejna token + body limit khayega.
+  if (attachedCount) messages = stripImagesFromMessages(messages);
   // Turn khatam: memory me save karo (turn + screenshot summary, cap ke saath).
   projectMemory = recordTurn(projectMemory, text, aiReply);
-  if (attachedScreenshot) projectMemory = recordScreenshot(projectMemory, text);
+  if (attachedCount) projectMemory = recordScreenshot(projectMemory, attachedCount > 1 ? `${text} [${attachedCount} screenshots]` : text);
   saveMemory();
-  if (showPrompt) { await checkClipboardBeforePrompt(); safePrompt(); }
+  if (showPrompt) { await checkClipboardOnce(); safePrompt(); }
 }
 
 // Login complete hone par chat shuru karo (boot me aayi lines bhi drain karo).
@@ -476,13 +516,14 @@ async function startChat() {
   const queued = queuedLines.splice(0);
   for (const l of queued) await processChatLine(l, false);
   rl.setPrompt('dhanda> ');
-  await checkClipboardBeforePrompt();
+  await checkClipboardOnce();
+  startClipboardPolling();
   safePrompt();
 }
 
 // Band hote waqt memory save karo — har turn par pehle se save hoti hai,
 // ye sirf safety net hai (jaise /exit ke turant baad).
-rl.on('close', () => { saveMemory(); });
+rl.on('close', () => { stopClipboardPolling(); saveMemory(); });
 
 // Login fail par: state wapas 'id', aur 'busy' dauraan aayi lines ko bhi process karo
 // (warna fast input me retry lines kho jayengi). Nested fail par outer drain hi sambhalega.
