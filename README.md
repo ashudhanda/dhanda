@@ -119,6 +119,25 @@ Poori list `.env.example` me hai — jo provider nahi chahiye, uski keys khali c
 - Auto mode me ek provider ki saari keys fail hon to agla provider try hota hai.
 - Specific mode me sirf us provider ki keys rotate hoti hain — model switch nahi hota.
 
+## Per-user API keys (v0.6.0) — har person ki alag key
+
+Shared pool ke alawa, admin har person ke liye alag key set kar sakta hai. Sirf Azure ke Environment variables me, kabhi chat / code / PC par nahi.
+
+```bash
+# Format: <PROVIDER>_KEYS_<USERID> — USERID uppercase, sirf A-Z 0-9 _
+GEMINI_KEYS_ABHISHEK=abhishek-ki-gemini-key
+OPENROUTER_KEYS_ADARSH=adarsh-ki-openrouter-key
+GROQ_KEYS_ASHISH=ashish-ki-groq-key
+```
+
+- Apni key ho to us person ki request **sirf usi key** se jati hai — shared pool ki key uske liye kabhi use nahi hoti, aur uski key kisi aur ke liye kabhi use nahi hoti.
+- Apni key na ho to shared pool use hota hai, jaise pehle chalta tha.
+- Shared key bilkul na ho, sirf apni key ho, tab bhi provider chalta hai.
+- Admin ki apni key ho to sirf wahi use hoti hai, warna admin pool + shared pool.
+- Provider access abhi bhi lagta hai — apni key hone se koi provider unlock nahi hota, grant `scripts/users.js access <id> <providers>` se hi milta hai.
+- Screenshot / vision bhi apni key se hi jata hai.
+- Nayi key add karne par server restart karo (Azure me Save karte hi restart ho jata hai). Code change ya npm republish nahi chahiye.
+
 ## npm publish
 
 ```bash
