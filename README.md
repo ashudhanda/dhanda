@@ -50,6 +50,29 @@ node scripts/users.js list           # sirf ids dikhengi, password/hash kabhi na
 - Bina login ke `/chat` aur `/models` par 401 milta hai. Galat password par 401, aur login par per-IP rate limit (10/min) brute force rokne ke liye.
 - Server restart ke baad bhi session chalta hai (sessions file me save hote hain). Naya user bina server restart ke chalne lagta hai.
 
+## Project memory (v0.5.0) — Dhanda ko yaad rehta hai tum kis kaam par the
+
+Har project ki memory **sirf is PC par** `~/.dhanda/memory/<project>-<hash>.json` me save hoti hai — server par kabhi save nahi hoti, repo me kabhi nahi jati. Project (working directory) badlo to memory badal jati hai. Restart ke baad dobara kholo to Dhanda bolega: `Continuing: <task>`.
+
+Yaad rakhta hai: current task (ek line), facts, open todos, files read/written, last error, last 3 screenshot summaries, last 6 turns. Sab local extraction hai — koi extra AI call nahi. Caps lage hain taaki token budget na khaye (facts/todos/files max 10, turns max 6, context block ~2000 chars se chhota).
+
+```
+/memory                is project ke baare me kya yaad hai, dikhao
+/remember <fact>       ek fact hamesha ke liye yaad rakho
+/clear                 chat history saaf karo — project memory SAHI rehti hai
+```
+`/delete confirm` session directory ke saath project memory bhi delete karta hai.
+
+## Screenshot — clipboard auto-detect (v0.5.0, Windows-first)
+
+1. Windows par `Win+Shift+S` se screenshot copy karo.
+2. Dhanda prompt se pehle clipboard check karta hai aur bolega: `Screenshot detected in clipboard`.
+3. Agla message type karo — screenshot uske saath attach ho jayega. Ignore karna ho to `/skipshot` likho.
+
+Clipboard image PowerShell (`Get-Clipboard -Format Image`) se li jati hai aur .NET se 1280px / JPEG q72 tak shrink hoti hai, taaki request server ke 2 MB body limit ke andar rahe. Image sirf pehli baar bheji jati hai — history me uski jagah ek note rehta hai, taaki baad ke turns me wahi image dobara na jaye. Band karna ho to `DHANDA_NO_CLIPBOARD=1` set karo. Non-Windows par ye feature chupchaap band rehta hai, chat normal chalti hai.
+
+Server side: screenshot wala message sirf vision-capable model ko jata hai (default: `gemini/gemini-3.8-flash`, phir `openrouter/google/gemma-4-31b-it:free`). Azure par `DHANDA_VISION_MODELS` env var se override karo — us provider ki KEYS bhi set honi chahiye. Koi vision model configure na ho to saaf error milta hai, text-only model par chupchaap switch nahi hota. Specific text-only model (`/model muse-spark-1.3`) + screenshot = saaf error.
+
 ## Chat me shortcuts
 
 ```
@@ -111,4 +134,10 @@ Dobara publish karna ho to `package.json` me version badhana padega (0.1.0 → 0
 
 - Streaming (token aate hi print) — speed ke liye.
 - `edit_file` tool (purana text dhoondh ke naya likhna).
-- Session save (chat history file me).
+- Session save (chat history file me) — v0.5.0 me project memory aa gayi hai (task/facts/todos/files/errors/turns); poori chat history save karna abhi baaki hai.
+
+## Tests
+
+```bash
+npm test   # node --test test/dhanda.test.mjs — memory, clipboard, vision routing, --help
+```
