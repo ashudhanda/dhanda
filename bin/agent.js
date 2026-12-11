@@ -14,6 +14,11 @@ import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DEFAULT_SERVER_URL } from '../lib/defaults.js';
 import { randomQuote, formatQuote, listCategories, quotesIn } from '../lib/quotes.js';
+import {
+  loadProjectMemory, saveProjectMemory, addFact, recordFile, recordError,
+  recordScreenshot, recordTurn, extractFromUserMessage, buildMemoryBlock, formatMemory,
+} from '../lib/memory.js';
+import { readClipboardImage, isNewClipboardImage, buildImageMessageContent, stripImagesFromMessages } from '../lib/clipboard.js';
 
 const execAsync = promisify(exec);
 
@@ -42,12 +47,19 @@ Chat me shortcuts:
   /provider list         configure hue providers + current filter dekho
   /provider auto         filter hatao, sab providers par wapas auto rotation
   /read <file>           file padho aur usko agle jawab ke liye AI ko do
+  /memory                is project ke baare me kya yaad hai, dikhao
+  /remember <fact>       ek fact hamesha ke liye yaad rakho (jaise: /remember mushroom chamber me DHT22 D2 par hai)
+  /skipshot              clipboard wali screenshot ko ignore karo (agle message me attach nahi hogi)
   /quotes [category]     ek quote dikhao (categories: /quotes list)
-  /clear                 chat history saaf karo
+  /clear                 chat history saaf karo (project memory SAHI rehti hai — /memory se dekho)
   /delete                dhanda ko is PC se hatane ka 2-step tareeka dikhao
   /logout                logout karke band karo
   /help                  ye list dikhao
   /exit                  band karo
+Memory: har project ki memory sirf is PC par ~/.dhanda/memory/ me save hoti hai —
+  dobara kholo to bhi yaad rahega tum kis kaam par the. Project badlo to memory badal jati hai.
+Screenshot: Windows par Win+Shift+S se screenshot copy karo — Dhanda usko khud detect
+  karke agle message ke saath attach kar dega. Band karna ho to DHANDA_NO_CLIPBOARD=1 set karo.
 Rule:
   Auto mode me ek model fail ho to wahi query + context agle model ko jata hai,
   jab tak koi model jawab na de ya sab fail na ho jayein.
@@ -103,7 +115,18 @@ let MODEL = argVal('-m') || argVal('--model') || 'auto';
 // Provider filter: null = sab providers; naam = sirf us provider me rotation.
 // Specific model chune par ye filter ignore hota hai (callServer dekho).
 let PROVIDER = null;
-const SYSTEM_MSG = { role: 'system', content: `Tu ek terminal coding agent hai. Task ke liye tools use kar: file padh, likh, list kar, command chala. Kaam hone par seedha jawab de. Working directory: ${process.cwd()}. IMPORTANT: agar user kisi file ka naam le (jaise excep.java, Counter.java), to bina clarification pooche TURANT read_file tool call kar ke wo file padh, phir usi par kaam kar. Sirf tab poochh kaunsi file chahiye jab user ne koi file ka naam hi nahi liya ho. Tool chalate waqt koi debug line mat chhap.` };
+// Project memory — sirf is PC par, cwd ke hisaab se. Restart ke baad bhi yaad rahe.
+let projectMemory = loadProjectMemory(process.cwd());
+// Clipboard screenshot — Win+Shift+S se copy ki hui image, agle message tak pending.
+let pendingScreenshot = null;
+let lastClipboardHash = null;
+let lastClipboardCheckAt = 0;
+const CLIPBOARD_CHECK_GAP_MS = 5_000;
+const BASE_SYSTEM_CONTENT = `Tu ek terminal coding agent hai. Task ke liye tools use kar: file padh, likh, list kar, command chala. Kaam hone par seedha jawab de. Working directory: ${process.cwd()}. IMPORTANT: agar user kisi file ka naam le (jaise excep.java, Counter.java), to bina clarification pooche TURANT read_file tool call kar ke wo file padh, phir usi par kaam kar. Sirf tab poochh kaunsi file chahiye jab user ne koi file ka naam hi nahi liya ho. Tool chalate waqt koi debug line mat chhap.`;
+function buildSystemMessage() {
+  return { role: 'system', content: BASE_SYSTEM_CONTENT + buildMemoryBlock(projectMemory) };
+}
+let SYSTEM_MSG = buildSystemMessage();
 let messages = [SYSTEM_MSG];
 let state = 'boot'; // boot | id | password | chat
 let pendingId = '';
@@ -115,6 +138,27 @@ const rl = readline.createInterface({ input: process.stdin, output: process.stdo
 // Drain ke dauraan /exit se rl band ho sakta hai — band rl par prompt() crash karta hai.
 function safePrompt() {
   if (!rl.closed) rl.prompt();
+}
+
+// Memory save karo — kabhi throw nahi karta (lib/memory.js dekho).
+function saveMemory() {
+  saveProjectMemory(projectMemory);
+}
+
+// Prompt se pehle clipboard check karo: nayi screenshot ho to ek baar
+// batao aur agle message ke liye pending rakho. Non-Windows par ye
+// turant null deta hai. 5 second ke andar dobara check mat karo.
+async function checkClipboardBeforePrompt() {
+  if (pendingScreenshot) return;
+  const now = Date.now();
+  if (now - lastClipboardCheckAt < CLIPBOARD_CHECK_GAP_MS) return;
+  lastClipboardCheckAt = now;
+  const shot = await readClipboardImage();
+  if (shot && isNewClipboardImage(shot.hash, lastClipboardHash)) {
+    pendingScreenshot = shot;
+    lastClipboardHash = shot.hash;
+    console.log('\nScreenshot detected in clipboard — agle message ke saath attach ho jayega. Ignore karne ke liye /skipshot likho.');
+  }
 }
 
 // Password type karte waqt screen par nahi dikhta (TTY echo band, prompt + newline khule).
@@ -154,7 +198,7 @@ async function runTool(name, targs) {
 function sessionKicked() {
   clearSession();
   TOKEN = null;
-  messages = [SYSTEM_MSG];
+  messages = [buildSystemMessage()];
   MODEL = 'auto';
   PROVIDER = null;
   console.log('Session khatam ho gaya — isi ID se doosri jagah login hua hai, isliye is PC ka session band kar diya gaya. Dobara login karo.');
@@ -168,10 +212,16 @@ async function callServer(msgs) {
   // filter ignore hota hai, warna specific silently switch ho jayega.
   const body = { messages: msgs, tools, model: MODEL };
   if (MODEL === 'auto' && PROVIDER) body.provider = PROVIDER;
+  const bodyText = JSON.stringify(body);
+  // Server 2,000,000 bytes par 413 deta hai — bhejne se pehle hi roko,
+  // taaki badi screenshot + lambi history bekaar me na jaye.
+  if (bodyText.length > 1_900_000) {
+    throw new Error('Message bahut bada hai (2 MB server limit) — screenshot ke saath chhota message bhejo, ya /clear karke dobara try karo.');
+  }
   const res = await fetch(SERVER + '/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}` },
-    body: JSON.stringify(body),
+    body: bodyText,
   });
   const data = await res.json();
   if (!res.ok) {
@@ -229,7 +279,20 @@ async function processChatLine(line, showPrompt = true) {
       console.log('Auto rotation par wapas aa gaye — rotation ' + (PROVIDER ? `sirf ${PROVIDER} ke models me` : 'sab providers par') + ' chalegi.');
     }
     else if (cmd === '/help') { console.log(HELP_TEXT); }
-    else if (cmd === '/clear') { messages = [SYSTEM_MSG]; console.log('Chat clear ho gaya.'); }
+    else if (cmd === '/clear') { messages = [buildSystemMessage()]; console.log('Chat clear ho gaya — project memory saved hai, /memory se dekho.'); }
+    else if (cmd === '/memory') { console.log(formatMemory(projectMemory)); }
+    else if (cmd === '/remember') {
+      if (!arg) { console.log('Usage: /remember <fact>  (jaise: /remember mushroom chamber me DHT22 D2 par hai)'); }
+      else {
+        projectMemory = addFact(projectMemory, arg);
+        saveMemory();
+        console.log('Yaad rakh liya: ' + arg);
+      }
+    }
+    else if (cmd === '/skipshot') {
+      pendingScreenshot = null;
+      console.log('Clipboard screenshot ignore kar di — agle message me attach nahi hogi.');
+    }
     else if (cmd === '/models') { await showModels(); }
     else if (cmd === '/read') {
       if (!arg) { console.log('Usage: /read <file>  (jaise: /read excep.java)'); }
@@ -242,6 +305,8 @@ async function processChatLine(line, showPrompt = true) {
           if (full.length > 8000) console.log('--- (8000 chars tak dikhaya gaya hai) ---');
           else console.log(`--- end of ${arg} ---`);
           messages.push({ role: 'user', content: `File ${arg} ka content:\n${shown}` });
+          projectMemory = recordFile(projectMemory, 'read', arg);
+          saveMemory();
           console.log('File AI ko de di gayi hai. Ab isi file ke baare me sawaal poochho.');
         } catch (e) { console.log('File nahi padh paya:', e.message); }
       }
@@ -302,7 +367,7 @@ async function processChatLine(line, showPrompt = true) {
       if (arg !== 'confirm') {
         console.log('DHANDA HATANE KA WARNING — abhi kuch delete NAHI hua hai.');
         console.log('Confirm karne par ye delete hoga:');
-        console.log(`  1. Session directory: ${sessionDir} (session.json ke saath)`);
+        console.log(`  1. Session directory: ${sessionDir} (session.json + project memory ke saath)`);
         console.log('  2. Globally installed dhanda npm package (npm uninstall -g dhanda)');
         console.log('Ye KABHI delete nahi hoga:');
         console.log('  - Is directory ki koi bhi file, aur AI ne tools se jo bhi file banayi ya badli hai');
@@ -330,18 +395,39 @@ async function processChatLine(line, showPrompt = true) {
       }
     }
     else console.log('Unknown command. /help likho.');
-    if (showPrompt) safePrompt();
+    if (showPrompt) { await checkClipboardBeforePrompt(); safePrompt(); }
     return;
   }
 
   if (text.toLowerCase() === 'exit' || text.toLowerCase() === 'quit') { rl.close(); return; }
   if (!text) { if (showPrompt) safePrompt(); return; }
-  messages.push({ role: 'user', content: text });
+  // Memory: user ne kya bola, usse task/todo/fact nikaalo (local, koi AI call nahi).
+  projectMemory = extractFromUserMessage(projectMemory, text);
+  // Screenshot: pending ho to use karo; na ho to bhejne se pehle ek baar
+  // clipboard check karo — prompt ke baad copy ki hui screenshot bhi pakdi jaye.
+  let attachedScreenshot = false;
+  if (!pendingScreenshot) {
+    lastClipboardCheckAt = Date.now();
+    const shot = await readClipboardImage();
+    if (shot && isNewClipboardImage(shot.hash, lastClipboardHash)) {
+      pendingScreenshot = shot;
+      lastClipboardHash = shot.hash;
+      console.log('Screenshot detected in clipboard — is message ke saath attach kar raha hoon.');
+    }
+  }
+  if (pendingScreenshot) {
+    messages.push({ role: 'user', content: buildImageMessageContent(text, pendingScreenshot) });
+    attachedScreenshot = true;
+    pendingScreenshot = null;
+  } else {
+    messages.push({ role: 'user', content: text });
+  }
+  let aiReply = '';
   try {
     for (let round = 0; round < 10; round++) {
       const msg = await callServer(messages);
       messages.push(msg);
-      if (!msg.tool_calls) { console.log('\nAI:', msg.content, '\n'); break; }
+      if (!msg.tool_calls) { aiReply = String(msg.content || ''); console.log('\nAI:', msg.content, '\n'); break; }
       for (const tc of msg.tool_calls) {
         const targs = JSON.parse(tc.function.arguments || '{}');
         if (tc.function.name === 'read_file') console.log(`→ reading ${targs.path}`);
@@ -350,29 +436,53 @@ async function processChatLine(line, showPrompt = true) {
         else if (tc.function.name === 'run_command') console.log(`→ running ${String(targs.command || '').slice(0, 80)}`);
         else console.log(`→ ${tc.function.name}`);
         const out = await runTool(tc.function.name, targs);
+        // Memory: files + errors track karo, taaki agli baar yaad rahe.
+        if (tc.function.name === 'read_file' && targs.path) projectMemory = recordFile(projectMemory, 'read', targs.path);
+        if (tc.function.name === 'write_file' && targs.path) projectMemory = recordFile(projectMemory, 'written', targs.path);
+        if (String(out).startsWith('Error:')) projectMemory = recordError(projectMemory, String(out));
         messages.push({ role: 'tool', tool_call_id: tc.id, content: String(out) });
       }
-      if (round === 9) console.log('\nAI: 10 round ho gaye, ruk raha hoon.\n');
+      if (round === 9) { aiReply = '10 round ho gaye, ruk raha hoon.'; console.log('\nAI: 10 round ho gaye, ruk raha hoon.\n'); }
     }
   } catch (e) {
     // 401 = session kick (doosri login) ya logout — auto-retry kabhi nahi,
     // seedha ID prompt par wapas jao. Baaki errors sirf dikhao.
     if (e.status === 401 && state === 'chat') { sessionKicked(); return; }
     console.log('Error:', e.message);
+    projectMemory = recordError(projectMemory, e.message);
   }
-  if (showPrompt) safePrompt();
+  // Screenshot history me dobara mat bhejo — pehli baar use ho chuka hai,
+  // baad ke har turn me wahi image phir se bhejna token + 2 MB limit khayega.
+  if (attachedScreenshot) messages = stripImagesFromMessages(messages);
+  // Turn khatam: memory me save karo (turn + screenshot summary, cap ke saath).
+  projectMemory = recordTurn(projectMemory, text, aiReply);
+  if (attachedScreenshot) projectMemory = recordScreenshot(projectMemory, text);
+  saveMemory();
+  if (showPrompt) { await checkClipboardBeforePrompt(); safePrompt(); }
 }
 
 // Login complete hone par chat shuru karo (boot me aayi lines bhi drain karo).
 async function startChat() {
   state = 'chat';
+  // Memory reload karo (login ke dauraan cwd to nahi badla, par safe raho)
+  // aur system message me context block ke saath chat shuru karo.
+  projectMemory = loadProjectMemory(process.cwd());
+  SYSTEM_MSG = buildSystemMessage();
+  messages = [SYSTEM_MSG];
   console.log(`dhanda shuru (user: ${USER_ID}, default model: auto = pehla available provider). Chat me /help likh ke shortcuts dekho. Nikalne ke liye: /exit`);
   console.log(`Working directory: ${process.cwd()}`);
+  if (projectMemory.task) console.log(`Continuing: ${projectMemory.task}`);
+  else if (projectMemory.facts.length || projectMemory.filesRead.length || projectMemory.filesWritten.length) console.log(`Project memory loaded (${projectMemory.projectName}) — /memory se dekho kya yaad hai.`);
   const queued = queuedLines.splice(0);
   for (const l of queued) await processChatLine(l, false);
   rl.setPrompt('dhanda> ');
+  await checkClipboardBeforePrompt();
   safePrompt();
 }
+
+// Band hote waqt memory save karo — har turn par pehle se save hoti hai,
+// ye sirf safety net hai (jaise /exit ke turant baad).
+rl.on('close', () => { saveMemory(); });
 
 // Login fail par: state wapas 'id', aur 'busy' dauraan aayi lines ko bhi process karo
 // (warna fast input me retry lines kho jayengi). Nested fail par outer drain hi sambhalega.
