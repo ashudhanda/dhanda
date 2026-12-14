@@ -18,7 +18,8 @@ import {
   loadProjectMemory, saveProjectMemory, addFact, recordFile, recordError,
   recordScreenshot, recordTurn, extractFromUserMessage, buildMemoryBlock, formatMemory,
 } from '../lib/memory.js';
-import { readClipboardImage, isNewClipboardImage, buildImageMessageContent, stripImagesFromMessages, enqueueScreenshot, isClipboardSupported, MAX_PENDING_SCREENSHOTS } from '../lib/clipboard.js';
+import { readClipboardImage, isNewClipboardImage, buildImageMessageContent, stripImagesFromMessages, enqueueScreenshot, isClipboardSupported, captureFullScreenImage, isScreenshotSupported, MAX_PENDING_SCREENSHOTS } from '../lib/clipboard.js';
+import { loadChatHistory, saveChatHistory, clearChatHistory } from '../lib/chat-history.js';
 
 const execAsync = promisify(exec);
 
@@ -49,16 +50,21 @@ Chat me shortcuts:
   /read <file>           file padho aur usko agle jawab ke liye AI ko do
   /memory                is project ke baare me kya yaad hai, dikhao
   /remember <fact>       ek fact hamesha ke liye yaad rakho (jaise: /remember mushroom chamber me DHT22 D2 par hai)
+  /ss [message]          pura screen ka screenshot lo aur attach karo (message likho to screenshot ke saath turant bhej do, bina message ke agle message me attach hoga)
   /skipshot              pending screenshots ko ignore karo (agle message me attach nahi hongi)
   /quotes [category]     ek quote dikhao (categories: /quotes list)
-  /clear                 chat history saaf karo (project memory SAHI rehti hai — /memory se dekho)
+  /clear                 nayi chat shuru karo — saved chat history saaf ho jayegi (project memory SAHI rehti hai — /memory se dekho)
   /delete                dhanda ko is PC se hatane ka 2-step tareeka dikhao
   /logout                logout karke band karo
   /help                  ye list dikhao
   /exit                  band karo
 Memory: har project ki memory sirf is PC par ~/.dhanda/memory/ me save hoti hai —
   dobara kholo to bhi yaad rahega tum kis kaam par the. Project badlo to memory badal jati hai.
-Screenshot: Windows par Win+Shift+S se screenshot copy karo — Dhanda usko khud detect
+Chat: puri chat har message ke baad ~/.dhanda/chats/ me save hoti hai — terminal
+  band/delete karke dobara kholo, usi directory me pichli chat wapas aa jayegi.
+  Nayi chat ke liye /clear likho.
+Screenshot: /ss likho to Dhanda khud pura screen ka screenshot leke attach kar dega.
+  Ya Windows par Win+Shift+S se screenshot copy karo — Dhanda usko khud detect
   karke agle message ke saath attach kar dega. Lagatar 4 screenshot bhi lo to chaaron
   ek saath attach hongi (zyada se zyada 8), order me. Screenshot wali request sirf
   vision model ko jati hai, text-only model ko kabhi nahi. Band karna ho to DHANDA_NO_CLIPBOARD=1 set karo.
@@ -149,6 +155,13 @@ function safePrompt() {
 // Memory save karo — kabhi throw nahi karta (lib/memory.js dekho).
 function saveMemory() {
   saveProjectMemory(projectMemory);
+}
+
+// Puri chat disk par save karo — terminal band/delete ho jaye to bhi
+// dobara kholne par chat wapas mile. Har message ke baad bulaya jata hai,
+// taaki beech me band hone par bhi aakhiri message na khoye.
+function persistChat() {
+  saveChatHistory(process.cwd(), messages);
 }
 
 // Clipboard ek baar check karo: nayi screenshot ho to queue me jodo aur
@@ -305,6 +318,7 @@ async function processChatLine(line, showPrompt = true) {
   const text = line.trim();
 
   if (text.startsWith('/')) {
+    let skipClipboardCheck = false; // /ss ke baad purani clipboard image na jude
     const [cmd, ...rest] = text.split(' ');
     const arg = rest.join(' ').trim();
     if (cmd === '/exit' || cmd === '/quit') { rl.close(); return; }
@@ -319,7 +333,7 @@ async function processChatLine(line, showPrompt = true) {
       console.log('Auto rotation par wapas aa gaye — rotation ' + (PROVIDER ? `sirf ${PROVIDER} ke models me` : 'sab providers par') + ' chalegi.');
     }
     else if (cmd === '/help') { console.log(HELP_TEXT); }
-    else if (cmd === '/clear') { messages = [buildSystemMessage()]; console.log('Chat clear ho gaya — project memory saved hai, /memory se dekho.'); }
+    else if (cmd === '/clear') { messages = [buildSystemMessage()]; clearChatHistory(process.cwd()); console.log('Nayi chat shuru — saved chat history saaf ho gayi, project memory saved hai (/memory se dekho).'); }
     else if (cmd === '/memory') { console.log(formatMemory(projectMemory)); }
     else if (cmd === '/remember') {
       if (!arg) { console.log('Usage: /remember <fact>  (jaise: /remember mushroom chamber me DHT22 D2 par hai)'); }
@@ -327,6 +341,31 @@ async function processChatLine(line, showPrompt = true) {
         projectMemory = addFact(projectMemory, arg);
         saveMemory();
         console.log('Yaad rakh liya: ' + arg);
+      }
+    }
+    else if (cmd === '/ss') {
+      skipClipboardCheck = true;
+      if (!isScreenshotSupported()) {
+        console.log('/ss sirf Windows par chalta hai — wahan Dhanda khud pura screen capture karta hai. Is OS par screenshot copy karke bhejo, ya file ka path batao.');
+      } else {
+        console.log('Pura screen ka screenshot le raha hoon...');
+        const shot = await captureFullScreenImage();
+        if (!shot) {
+          console.log('Screenshot nahi le paya — dobara try karo, ya Win+Shift+S se copy karke bhejo.');
+        } else {
+          // Clipboard poll wahi image dobara na jode — hash pehle se yaad rakho.
+          lastClipboardHash = shot.hash;
+          const result = enqueueScreenshot(pendingScreenshots, shot, MAX_PENDING_SCREENSHOTS);
+          pendingScreenshots = result.queue;
+          if (!result.added) {
+            console.log(result.full ? `${MAX_PENDING_SCREENSHOTS} screenshots already pending hain — pehle ye message bhejo, phir /ss karo.` : 'Ye screenshot pehle se attached hai.');
+          } else if (arg) {
+            // /ss ke saath message bhi likha hai — screenshot attach karke turant bhejo.
+            await processChatLine(arg, false);
+          } else {
+            console.log(`Screenshot attached (${pendingScreenshots.length} pending) — ab apna message likho, screenshot usi ke saath jayega. Ignore karne ke liye /skipshot.`);
+          }
+        }
       }
     }
     else if (cmd === '/skipshot') {
@@ -350,6 +389,7 @@ async function processChatLine(line, showPrompt = true) {
           messages.push({ role: 'user', content: `File ${arg} ka content:\n${shown}` });
           projectMemory = recordFile(projectMemory, 'read', arg);
           saveMemory();
+          persistChat();
           console.log('File AI ko de di gayi hai. Ab isi file ke baare me sawaal poochho.');
         } catch (e) { console.log('File nahi padh paya:', e.message); }
       }
@@ -410,7 +450,7 @@ async function processChatLine(line, showPrompt = true) {
       if (arg !== 'confirm') {
         console.log('DHANDA HATANE KA WARNING — abhi kuch delete NAHI hua hai.');
         console.log('Confirm karne par ye delete hoga:');
-        console.log(`  1. Session directory: ${sessionDir} (session.json + project memory ke saath)`);
+        console.log(`  1. Session directory: ${sessionDir} (session.json + project memory + saved chat history ke saath)`);
         console.log('  2. Globally installed dhanda npm package (npm uninstall -g dhanda)');
         console.log('Ye KABHI delete nahi hoga:');
         console.log('  - Is directory ki koi bhi file, aur AI ne tools se jo bhi file banayi ya badli hai');
@@ -438,7 +478,7 @@ async function processChatLine(line, showPrompt = true) {
       }
     }
     else console.log('Unknown command. /help likho.');
-    if (showPrompt) { await checkClipboardOnce(); safePrompt(); }
+    if (showPrompt) { if (!skipClipboardCheck) await checkClipboardOnce(); safePrompt(); }
     return;
   }
 
@@ -462,6 +502,9 @@ async function processChatLine(line, showPrompt = true) {
   } else {
     messages.push({ role: 'user', content: text });
   }
+  // User ka message turant disk par — jawab aane se pehle terminal band
+  // ho jaye to bhi chat me ye message yaad rahega.
+  persistChat();
   let aiReply = '';
   try {
     for (let round = 0; round < 10; round++) {
@@ -498,6 +541,7 @@ async function processChatLine(line, showPrompt = true) {
   projectMemory = recordTurn(projectMemory, text, aiReply);
   if (attachedCount) projectMemory = recordScreenshot(projectMemory, attachedCount > 1 ? `${text} [${attachedCount} screenshots]` : text);
   saveMemory();
+  persistChat();
   if (showPrompt) { await checkClipboardOnce(); safePrompt(); }
 }
 
@@ -508,9 +552,13 @@ async function startChat() {
   // aur system message me context block ke saath chat shuru karo.
   projectMemory = loadProjectMemory(process.cwd());
   SYSTEM_MSG = buildSystemMessage();
-  messages = [SYSTEM_MSG];
+  // Pichli chat restore karo — terminal band/delete karke dobara khola ho
+  // to bhi wahi chat aage badhegi, AI ko pura context milega.
+  const restoredChat = loadChatHistory(process.cwd());
+  messages = [SYSTEM_MSG, ...restoredChat];
   console.log(`dhanda shuru (user: ${USER_ID}, default model: auto = pehla available provider). Chat me /help likh ke shortcuts dekho. Nikalne ke liye: /exit`);
   console.log(`Working directory: ${process.cwd()}`);
+  if (restoredChat.length) console.log(`Pichli chat restore ho gayi (${restoredChat.length} messages) — wahi se aage badho, nayi chat ke liye /clear likho.`);
   if (projectMemory.task) console.log(`Continuing: ${projectMemory.task}`);
   else if (projectMemory.facts.length || projectMemory.filesRead.length || projectMemory.filesWritten.length) console.log(`Project memory loaded (${projectMemory.projectName}) — /memory se dekho kya yaad hai.`);
   const queued = queuedLines.splice(0);
@@ -523,7 +571,7 @@ async function startChat() {
 
 // Band hote waqt memory save karo — har turn par pehle se save hoti hai,
 // ye sirf safety net hai (jaise /exit ke turant baad).
-rl.on('close', () => { stopClipboardPolling(); saveMemory(); });
+rl.on('close', () => { stopClipboardPolling(); saveMemory(); persistChat(); });
 
 // Login fail par: state wapas 'id', aur 'busy' dauraan aayi lines ko bhi process karo
 // (warna fast input me retry lines kho jayengi). Nested fail par outer drain hi sambhalega.

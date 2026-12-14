@@ -59,11 +59,19 @@ Yaad rakhta hai: current task (ek line), facts, open todos, files read/written, 
 ```
 /memory                is project ke baare me kya yaad hai, dikhao
 /remember <fact>       ek fact hamesha ke liye yaad rakho
-/clear                 chat history saaf karo — project memory SAHI rehti hai
+/clear                 nayi chat — saved chat history saaf, project memory SAHI rehti hai
 ```
 `/delete confirm` session directory ke saath project memory bhi delete karta hai.
 
-## Screenshot — clipboard auto-detect (v0.5.0, multi-screenshot v0.7.0, Windows-first)
+## Chat persistence (v0.8.0) — terminal band ho to bhi chat yaad rehti hai
+
+Puri chat har message ke baad **sirf is PC par** `~/.dhanda/chats/<project>-<hash>.json` me save hoti hai. Terminal band/delete karke Dhanda dobara kholo usi directory me — pichli chat restore ho jayegi (`Pichli chat restore ho gayi (N messages)`) aur AI ko pura context milega, dobara sab batana nahi padega. Screenshots disk par save nahi hoti, unki jagah sirf note rehta hai. Nayi chat ke liye `/clear` — saved history saaf ho jayegi, project memory rehti hai. Caps: last 120 messages, taaki token budget aur server body limit safe rahe.
+
+## Screenshot — /ss full screen + clipboard auto-detect (v0.5.0, multi v0.7.0, /ss v0.8.0, Windows-first)
+
+Sabse aasan tareeka: chat me `/ss` likho — Dhanda khud **pura screen** (saare monitors) ka screenshot leke attach kar dega, phir apna message likho. Ya `/ss ye error kya hai?` likho — screenshot ke saath message turant bhej diya jayega. Win+Shift+S ki zaroorat nahi.
+
+Clipboard wala tareeka bhi hai:
 
 1. Windows par `Win+Shift+S` se screenshot copy karo.
 2. Dhanda background me har 1 second me clipboard check karta hai aur bolega: `Screenshot 1 attached`.
@@ -80,7 +88,8 @@ Server side: screenshot wala message **sirf vision-capable model ko** jata hai, 
 /model <name|number>   model badlo (bina arg ke list dikhegi)
   example: /model 2  ya  /model gemini-2.5-flash
 /models                available models dekho
-/clear                 chat history saaf karo
+/ss [message]          pura screen ka screenshot attach karo
+/clear                 nayi chat (saved history saaf)
 /logout                logout karke band karo
 /help                  shortcuts ki list
 /exit                  band karo
@@ -154,10 +163,9 @@ Dobara publish karna ho to `package.json` me version badhana padega (0.1.0 → 0
 
 - Streaming (token aate hi print) — speed ke liye.
 - `edit_file` tool (purana text dhoondh ke naya likhna).
-- Session save (chat history file me) — v0.5.0 me project memory aa gayi hai (task/facts/todos/files/errors/turns); poori chat history save karna abhi baaki hai.
 
 ## Tests
 
 ```bash
-npm test   # node --test test/dhanda.test.mjs — memory, clipboard, vision routing, --help
+npm test   # node --test test/dhanda.test.mjs — memory, chat persistence, clipboard, /ss, vision routing, --help
 ```

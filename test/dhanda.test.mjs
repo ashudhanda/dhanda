@@ -16,8 +16,11 @@ import {
 } from '../lib/memory.js';
 import {
   readClipboardImage, parseClipboardOutput, isNewClipboardImage, buildImageMessageContent, stripImagesFromMessages,
-  enqueueScreenshot, MAX_PENDING_SCREENSHOTS,
+  enqueueScreenshot, MAX_PENDING_SCREENSHOTS, captureFullScreenImage, buildScreenshotScript, isScreenshotSupported,
 } from '../lib/clipboard.js';
+import {
+  loadChatHistory, saveChatHistory, clearChatHistory, sanitizeHistory, chatHistoryFilePath, MAX_HISTORY_MESSAGES,
+} from '../lib/chat-history.js';
 import { buildProviders, chat, messageHasImage, getVisionModels, keysFor, normalizeUserId } from '../lib/providers.js';
 
 const execFileAsync = promisify(execFile);
@@ -373,7 +376,93 @@ test('CLI: --help me naye commands dikhte hain aur purane bhi hain', async () =>
   const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const { stdout } = await execFileAsync(process.execPath, ['bin/agent.js', '--help'], { cwd: repoRoot });
   const out = String(stdout || '');
-  for (const cmd of ['/memory', '/remember', '/skipshot', '/read', '/model', '/provider', '/clear', '/logout']) {
+  for (const cmd of ['/memory', '/remember', '/skipshot', '/ss', '/read', '/model', '/provider', '/clear', '/logout']) {
     assert.match(out, new RegExp(cmd.replace('/', '\\/')), `${cmd} --help me hona chahiye`);
   }
+});
+
+// ---- 7. Chat persistence (terminal band ho to bhi chat yaad rahe) ----
+
+test('chat history: save/load round-trip — puri chat wapas milti hai', () => {
+  const home = tempHome();
+  const cwd = tempCwd();
+  const messages = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'mushroom chamber ka code samjhao' },
+    { role: 'assistant', content: 'UNO sensors padhta hai, ESP cloud bhejta hai' },
+    { role: 'user', content: 'buzzer kab bajta hai?' },
+    { role: 'assistant', content: 'gas 500 se upar ho to' },
+  ];
+  assert.equal(saveChatHistory(cwd, messages, home), true);
+  assert.equal(fs.existsSync(chatHistoryFilePath(cwd, home)), true);
+  const loaded = loadChatHistory(cwd, home);
+  assert.equal(loaded.length, 4, 'system message save nahi hota, baaki sab rehta hai');
+  assert.equal(loaded[0].content, 'mushroom chamber ka code samjhao');
+  assert.equal(loaded[3].content, 'gas 500 se upar ho to');
+});
+
+test('chat history: screenshots save nahi hoti, sirf note rehta hai', () => {
+  const home = tempHome();
+  const cwd = tempCwd();
+  const messages = [
+    { role: 'user', content: buildImageMessageContent('ye error dekho', { dataUrl: 'data:image/jpeg;base64,SECRETIMG' }) },
+    { role: 'assistant', content: 'error ye hai' },
+  ];
+  saveChatHistory(cwd, messages, home);
+  const raw = fs.readFileSync(chatHistoryFilePath(cwd, home), 'utf8');
+  assert.doesNotMatch(raw, /SECRETIMG/, 'image data disk par save nahi hona chahiye');
+  const loaded = loadChatHistory(cwd, home);
+  assert.match(loaded[0].content, /ye error dekho/);
+  assert.match(loaded[0].content, /not re-sent/);
+});
+
+test('chat history: alag directory ki alag chat, /clear se saaf', () => {
+  const home = tempHome();
+  const cwdA = tempCwd();
+  const cwdB = tempCwd();
+  saveChatHistory(cwdA, [{ role: 'user', content: 'project A ki baat' }], home);
+  assert.equal(loadChatHistory(cwdA, home).length, 1);
+  assert.equal(loadChatHistory(cwdB, home).length, 0, 'dusre project ki chat mix nahi honi chahiye');
+  assert.equal(clearChatHistory(cwdA, home), true);
+  assert.equal(loadChatHistory(cwdA, home).length, 0);
+});
+
+test('chat history: cap lagta hai aur history user message se shuru hoti hai', () => {
+  const many = [];
+  for (let i = 0; i < MAX_HISTORY_MESSAGES + 40; i++) {
+    many.push({ role: i % 2 ? 'assistant' : 'user', content: `msg ${i}` });
+  }
+  const clean = sanitizeHistory(many);
+  assert.ok(clean.length <= MAX_HISTORY_MESSAGES);
+  assert.equal(clean[0].role, 'user', 'orphan assistant/tool message se shuruaat nahi honi chahiye');
+  const orphan = sanitizeHistory([
+    { role: 'tool', tool_call_id: 'x', content: 'orphan tool output' },
+    { role: 'user', content: 'asli sawaal' },
+  ]);
+  assert.equal(orphan.length, 1);
+  assert.equal(orphan[0].content, 'asli sawaal');
+});
+
+test('chat history: kharab/missing file par khaali history, crash nahi', () => {
+  const home = tempHome();
+  const cwd = tempCwd();
+  assert.deepEqual(loadChatHistory(cwd, home), []);
+  fs.mkdirSync(path.dirname(chatHistoryFilePath(cwd, home)), { recursive: true });
+  fs.writeFileSync(chatHistoryFilePath(cwd, home), 'not json {{{');
+  assert.deepEqual(loadChatHistory(cwd, home), []);
+});
+
+// ---- 8. /ss full screen screenshot ----
+
+test('/ss: screenshot script pura screen (VirtualScreen) capture karta hai', () => {
+  const script = buildScreenshotScript();
+  assert.match(script, /VirtualScreen/, 'saare monitors ka pura screen aana chahiye');
+  assert.match(script, /CopyFromScreen/);
+  assert.match(script, /image\/jpeg/, 'JPEG me save hona chahiye taaki size limit me rahe');
+});
+
+test('/ss: non-Windows par capture null deta hai, crash nahi karta', async () => {
+  if (process.platform === 'win32') return; // Windows par asli capture manual test hai
+  assert.equal(isScreenshotSupported(), false);
+  assert.equal(await captureFullScreenImage(), null);
 });
