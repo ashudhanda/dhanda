@@ -350,8 +350,8 @@ async function processChatLine(line, showPrompt = true) {
       } else {
         console.log('Pura screen ka screenshot le raha hoon...');
         const shot = await captureFullScreenImage();
-        if (!shot) {
-          console.log('Screenshot nahi le paya — dobara try karo, ya Win+Shift+S se copy karke bhejo.');
+        if (!shot || !shot.hash) {
+          console.log('Screenshot nahi le paya' + (shot && shot.error ? ` — wajah: ${shot.error}` : '') + ' — dobara try karo, ya Win+Shift+S se copy karke bhejo.');
         } else {
           // Clipboard poll wahi image dobara na jode — hash pehle se yaad rakho.
           lastClipboardHash = shot.hash;
