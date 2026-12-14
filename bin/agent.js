@@ -38,6 +38,7 @@ Usage:
   dhanda                 chat kholo (default model: auto = pehla available provider)
   dhanda -m <model>      specific model se chat
   dhanda --list-models   available models dekho
+  dhanda --version       version dekho
   dhanda --logout        is PC se logout karo
 Chat me shortcuts:
   /model <name|number>   model badlo (bina arg ke list dikhegi, /model auto = wapas auto rotation)
@@ -75,6 +76,14 @@ Rule:
   NAHI aayega — specific choice kabhi silently switch nahi karti.
   Single session: ek ID ek waqt par sirf ek jagah chalegi — nayi login
   purani jagah ka session khatam kar degi (wahan 401 aayega, dobara login karna hoga).`;
+
+if (args.includes('--version') || args.includes('-v')) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+    console.log(`dhanda v${pkg.version}`);
+  } catch { console.log('dhanda (version pata nahi chala)'); }
+  process.exit(0);
+}
 
 if (args.includes('--help') || args.includes('-h')) {
   console.log(HELP_TEXT);
