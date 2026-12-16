@@ -18,9 +18,10 @@
 // zaroorat nahi — wo hamesha saare configured providers use kar sakta hai.
 
 import fs from 'node:fs';
-import { loadUsers, saveUsers, loadAccess, saveAccess, hashPassword } from '../lib/auth.js';
+import { loadUsers, saveUsers, loadSessions, saveSessions, deleteSessionsForUser, loadAccess, saveAccess, hashPassword, withAuthLock } from '../lib/auth.js';
 
 const FILE = process.env.DHANDA_USERS_FILE || './users.json';
+const SESSIONS = process.env.DHANDA_SESSIONS_FILE || './sessions.json';
 const ACCESS = process.env.DHANDA_ACCESS_FILE || './user-access.json';
 const [cmd, id, arg] = process.argv.slice(2);
 
@@ -64,38 +65,58 @@ async function readPasswords() {
 
 if (cmd === 'add') {
   if (!id) { console.log('Usage: node scripts/users.js add <id>'); process.exit(1); }
-  const users = loadUsers(FILE);
-  if (users[id]) { console.log(`User "${id}" pehle se hai.`); process.exit(1); }
+  if (Object.hasOwn(loadUsers(FILE), id)) { console.log(`User "${id}" pehle se hai.`); process.exit(1); }
   const [pw1, pw2] = await readPasswords();
   if (!pw1 || pw1 !== pw2) { console.log('Password match nahi hua.'); process.exit(1); }
-  users[id] = hashPassword(pw1);
-  saveUsers(FILE, users);
+  const created = await withAuthLock(FILE, () => {
+    const users = loadUsers(FILE);
+    if (Object.hasOwn(users, id)) return false;
+    const sessions = loadSessions(SESSIONS);
+    if (deleteSessionsForUser(sessions, id)) saveSessions(SESSIONS, sessions);
+    saveUsers(FILE, { ...users, [id]: hashPassword(pw1) });
+    return true;
+  });
+  if (!created) { console.log(`User "${id}" pehle se hai.`); process.exit(1); }
   console.log(`User "${id}" ban gaya.`);
 } else if (cmd === 'remove') {
   if (!id) { console.log('Usage: node scripts/users.js remove <id>'); process.exit(1); }
-  const users = loadUsers(FILE);
-  if (!users[id]) { console.log(`User "${id}" nahi mila.`); process.exit(1); }
-  delete users[id];
-  saveUsers(FILE, users);
-  console.log(`User "${id}" hata diya gaya.`);
+  const removed = await withAuthLock(FILE, () => {
+    const users = loadUsers(FILE);
+    if (!Object.hasOwn(users, id)) return false;
+    const sessions = loadSessions(SESSIONS);
+    if (deleteSessionsForUser(sessions, id)) saveSessions(SESSIONS, sessions);
+    const access = loadAccess(ACCESS);
+    if (Object.hasOwn(access, id)) {
+      delete access[id];
+      saveAccess(ACCESS, access);
+    }
+    delete users[id];
+    saveUsers(FILE, users);
+    return true;
+  });
+  if (!removed) { console.log(`User "${id}" nahi mila.`); process.exit(1); }
+  console.log(`User "${id}" aur uske sessions aur provider grants hata diye gaye.`);
 } else if (cmd === 'list') {
   const ids = Object.keys(loadUsers(FILE));
   console.log(ids.length ? ids.join('\n') : '(koi user nahi)');
 } else if (cmd === 'access') {
   if (!id) { console.log('Usage: node scripts/users.js access <id> <provider1,provider2,...> | list | clear'); process.exit(1); }
-  const access = loadAccess(ACCESS);
   if (arg === 'list') {
-    const grants = access[id];
+    const grants = loadAccess(ACCESS)[id];
     console.log(grants && grants.length ? grants.join('\n') : `(koi access nahi — user "${id}" ko koi provider nahi milega)`);
   } else if (arg === 'clear') {
-    delete access[id];
-    saveAccess(ACCESS, access);
+    await withAuthLock(FILE, () => {
+      const access = loadAccess(ACCESS);
+      delete access[id];
+      saveAccess(ACCESS, access);
+    });
     console.log(`User "${id}" ki access hata di gayi.`);
   } else if (arg) {
     const grants = arg.split(',').map(s => s.trim()).filter(Boolean);
-    if (!loadUsers(FILE)[id]) console.log(`Warning: user "${id}" abhi users file me nahi hai — grant phir bhi save ho gayi hai.`);
-    access[id] = grants;
-    saveAccess(ACCESS, access);
+    await withAuthLock(FILE, () => {
+      if (!Object.hasOwn(loadUsers(FILE), id)) console.log(`Warning: user "${id}" abhi users file me nahi hai — grant phir bhi save ho gayi hai.`);
+      saveAccess(ACCESS, { ...loadAccess(ACCESS), [id]: grants });
+    });
     console.log(`User "${id}" ki access set ho gayi: ${grants.join(', ') || '(koi nahi)'}`);
   } else {
     console.log('Usage: node scripts/users.js access <id> <provider1,provider2,...> | list | clear');
@@ -112,8 +133,8 @@ if (cmd === 'add') {
     process.exit(1);
   }
   console.log('WARNING: bulk file me plaintext passwords hote hain — use ke baad file DELETE kar do, kabhi repo me commit mat karo, kabhi chat me mat bhejo.');
-  const users = loadUsers(FILE);
-  let created = 0, skipped = 0, failed = 0;
+  const additions = [];
+  let failed = 0;
   for (const rawLine of content.split('\n')) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue; // khaali / comment line skip
@@ -122,12 +143,25 @@ if (cmd === 'add') {
     const pw = parts[1] || '';
     if (!uid) { console.log('failed: (id nahi mila) — khaali id'); failed++; continue; }
     if (!pw) { console.log(`failed: ${uid} — password nahi mila`); failed++; continue; }
-    if (users[uid]) { console.log(`skipped (pehle se hai): ${uid}`); skipped++; continue; }
-    users[uid] = hashPassword(pw); // sirf scrypt hash save hota hai, password kabhi nahi
-    console.log(`created: ${uid}`);
-    created++;
+    additions.push([uid, pw]);
   }
-  if (created > 0) saveUsers(FILE, users);
+  const { created, skipped } = await withAuthLock(FILE, () => {
+    const users = Object.assign(Object.create(null), loadUsers(FILE));
+    const sessions = loadSessions(SESSIONS);
+    let revoked = 0;
+    let created = 0;
+    let skipped = 0;
+    for (const [uid, pw] of additions) {
+      if (Object.hasOwn(users, uid)) { console.log(`skipped (pehle se hai): ${uid}`); skipped++; continue; }
+      users[uid] = hashPassword(pw);
+      revoked += deleteSessionsForUser(sessions, uid);
+      created++;
+      console.log(`created: ${uid}`);
+    }
+    if (revoked) saveSessions(SESSIONS, sessions);
+    if (created) saveUsers(FILE, users);
+    return { created, skipped };
+  });
   console.log(`Bulk khatam: ${created} ban gaye, ${skipped} skip hue, ${failed} fail hue.`);
 } else {
   console.log('Usage: node scripts/users.js add <id> | remove <id> | list | access <id> <providers...> | list | clear | bulk <file>');

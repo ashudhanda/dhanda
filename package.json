@@ -2,15 +2,16 @@
   "bin": {
     "dhanda": "./bin/agent.js"
   },
-  "description": "Personal terminal coding agent \u2014 chat, code, files. Keys server par, multi-provider (Meta/Groq/Gemini/OpenRouter + free providers), key rotation, auto + specific model select.",
+  "description": "React-first terminal coding assistant for VS Code, with screenshots, local project tools and model selection.",
+  "files": ["bin/", "lib/chat-history.js", "lib/clipboard.js", "lib/defaults.js", "lib/local-tools.js", "lib/memory.js", "lib/quotes.js"],
   "engines": {
     "node": ">=18"
   },
   "name": "dhanda",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/dhanda.test.mjs"
+    "test": "node --test test/dhanda.test.mjs test/regressions.test.mjs"
   },
   "type": "module",
-  "version": "0.8.3"
+  "version": "0.9.0"
 }

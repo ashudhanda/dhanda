@@ -3,19 +3,22 @@
 // Users sirf admin banata hai: node scripts/users.js add <id>   (server par chalao)
 
 import http from 'node:http';
-import { buildProviders, listModels, chat, messageHasImage } from './lib/providers.js';
-import { loadUsers, saveUsers, loadSessions, saveSessions, createSession, validateSession, deleteSessionsForUser, deleteSession, loadAccess, verifyPassword, hashPassword } from './lib/auth.js';
+import { readFileSync } from 'node:fs';
+import { buildProviders, listModels, getMetaModels, chat, messageHasImage } from './lib/providers.js';
+import { loadUsers, saveUsers, loadSessions, saveSessions, createSession, validateSession, deleteSessionsForUser, deleteSession, loadAccess, verifyPassword, hashPassword, withAuthLock } from './lib/auth.js';
 
 const PORT = process.env.PORT || 3000;
+const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 const USERS_FILE = process.env.DHANDA_USERS_FILE || './users.json';
 const SESSIONS_FILE = process.env.DHANDA_SESSIONS_FILE || './sessions.json';
 const ACCESS_FILE = process.env.DHANDA_ACCESS_FILE || './user-access.json';
+const LOGIN_BODY_LIMIT = 64 * 1024;
+const CHAT_BODY_LIMIT = 5_000_000;
 // Admin: DHANDA_ADMIN_USER ho to wahi, warna bootstrap user, warna koi admin nahi.
 // Admin na ho to koi restriction nahi lagti (purana setup waisa hi chalta hai).
 // Admin hamesha saare configured providers use kar sakta hai.
 const ADMIN_USER = String(process.env.DHANDA_ADMIN_USER || '').trim() || String(process.env.DHANDA_BOOTSTRAP_USER || '').trim();
 const providers = buildProviders();
-const sessions = loadSessions(SESSIONS_FILE);
 
 // Bootstrap user — sirf tab jab host par terminal/console na mile.
 // Admin host ke env vars me ye do values set karta hai:
@@ -27,12 +30,14 @@ const bootstrapUser = String(process.env.DHANDA_BOOTSTRAP_USER || '').trim();
 const bootstrapPass = process.env.DHANDA_BOOTSTRAP_PASSWORD || '';
 if (bootstrapUser && bootstrapPass) {
   try {
-    const users = loadUsers(USERS_FILE);
-    if (!users[bootstrapUser]) {
-      users[bootstrapUser] = hashPassword(bootstrapPass);
-      saveUsers(USERS_FILE, users);
+    await withAuthLock(USERS_FILE, () => {
+      const users = loadUsers(USERS_FILE);
+      if (Object.hasOwn(users, bootstrapUser)) return;
+      const sessions = loadSessions(SESSIONS_FILE);
+      if (deleteSessionsForUser(sessions, bootstrapUser)) saveSessions(SESSIONS_FILE, sessions);
+      saveUsers(USERS_FILE, { ...users, [bootstrapUser]: hashPassword(bootstrapPass) });
       console.log(`bootstrap user ban gaya: ${bootstrapUser}`);
-    }
+    });
   } catch (e) {
     // Write fail (jaise SnapDeploy par /app read-only ho) to server crash
     // na ho — saaf reason log karo, taaki admin sahi path set kar sake.
@@ -68,9 +73,9 @@ const loginRateOk = makeLimiter(10);
 function authed(req) {
   const m = (req.headers.authorization || '').match(/^Bearer (.+)$/);
   if (!m) return null;
-  const userId = validateSession(sessions, m[1]);
+  const userId = validateSession(loadSessions(SESSIONS_FILE), m[1]);
   if (!userId) return null;
-  if (!loadUsers(USERS_FILE)[userId]) return null;
+  if (!Object.hasOwn(loadUsers(USERS_FILE), userId)) return null;
   return userId;
 }
 
@@ -90,10 +95,38 @@ function allowedFor(userId) {
   return { allowedIds: grants, isAdmin: false, userId };
 }
 
-async function readBody(req) {
-  let body = '';
-  for await (const chunk of req) body += chunk;
-  return body;
+function readJson(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let bytes = 0;
+    function onData(chunk) {
+      bytes += chunk.length;
+      if (bytes > maxBytes) {
+        chunks.length = 0;
+        req.off('data', onData);
+        req.off('end', onEnd);
+        const error = new Error('body too large');
+        error.status = 413;
+        reject(error);
+        return;
+      }
+      chunks.push(chunk);
+    }
+    function onEnd() {
+      try {
+        const parsed = JSON.parse(Buffer.concat(chunks, bytes).toString('utf8') || '{}');
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('object required');
+        resolve(parsed);
+      } catch {
+        const error = new Error('JSON object chahiye');
+        error.status = 400;
+        reject(error);
+      }
+    }
+    req.on('data', onData);
+    req.once('end', onEnd);
+    req.once('error', reject);
+  });
 }
 
 const server = http.createServer(async (req, res) => {
@@ -101,33 +134,36 @@ const server = http.createServer(async (req, res) => {
     const ip = req.socket.remoteAddress || 'unknown';
 
     if (req.method === 'GET' && req.url === '/') {
-      return send(res, 200, { ok: true, service: 'dhanda-backend' });
+      return send(res, 200, { ok: true, service: 'dhanda-backend', version });
     }
 
     // Login — users file har baar fresh padhi jati hai, taaki admin ka naya user bina restart ke chale.
     if (req.method === 'POST' && req.url === '/login') {
       if (!loginRateOk(ip)) return send(res, 429, { error: 'bahut zyada login try — thoda ruk ke try karo' });
-      const { id, password } = JSON.parse(await readBody(req) || '{}');
-      const users = loadUsers(USERS_FILE);
-      if (!Object.keys(users).length) return send(res, 503, { error: 'koi user configure nahi hai — admin se contact karo' });
-      const stored = users[id];
-      if (!stored || !verifyPassword(password, stored)) {
-        return send(res, 401, { error: 'galat id ya password' });
-      }
-      // Strict single session: isi user ke saare purane tokens hata do,
-      // phir naya token banao. Purani jagah ka session turant 401 hoga.
-      // (Block nahi karte — purana PC crash hua ho to asli user lockout na ho.)
-      deleteSessionsForUser(sessions, id);
-      const token = createSession(sessions, id);
-      saveSessions(SESSIONS_FILE, sessions);
-      console.log(`login: ${id}`);
-      return send(res, 200, { token, userId: id });
+      const { id, password } = await readJson(req, LOGIN_BODY_LIMIT);
+      const login = await withAuthLock(USERS_FILE, () => {
+        const users = loadUsers(USERS_FILE);
+        if (!Object.keys(users).length) return { status: 503, body: { error: 'koi user configure nahi hai — admin se contact karo' } };
+        if (typeof id !== 'string' || !Object.hasOwn(users, id) || !verifyPassword(password, users[id])) {
+          return { status: 401, body: { error: 'galat id ya password' } };
+        }
+        const sessions = loadSessions(SESSIONS_FILE);
+        deleteSessionsForUser(sessions, id);
+        const token = createSession(sessions, id);
+        saveSessions(SESSIONS_FILE, sessions);
+        console.log(`login: ${id}`);
+        return { status: 200, body: { token, userId: id } };
+      });
+      return send(res, login.status, login.body);
     }
 
     // Logout — server-side token delete karo (sirf local file hatana kaafi nahi).
     if (req.method === 'POST' && req.url === '/logout') {
       const t = authedToken(req);
-      if (t && deleteSession(sessions, t)) saveSessions(SESSIONS_FILE, sessions);
+      if (t) await withAuthLock(USERS_FILE, () => {
+        const sessions = loadSessions(SESSIONS_FILE);
+        if (deleteSession(sessions, t)) saveSessions(SESSIONS_FILE, sessions);
+      });
       return send(res, 200, { ok: true });
     }
 
@@ -144,21 +180,21 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && req.url === '/models') {
       const allowed = allowedFor(userId);
-      return send(res, 200, { models: listModels(providers, allowed.allowedIds) });
+      const metaModels = await getMetaModels(providers, allowed, { wait: true });
+      return send(res, 200, { models: listModels(providers, allowed.allowedIds, metaModels) });
     }
 
     if (req.method === 'POST' && req.url === '/chat') {
       if (!chatRateOk(userId)) return send(res, 429, { error: 'rate limit: thoda ruk ke try karo' });
-      const body = await readBody(req);
-      // 5,000,000 bytes — ek saath 4 (zyada se zyada 8) screenshot attach
-      // ho sakein, isliye purani 2 MB limit badhai gayi hai. CLI image ko
-      // pehle shrink karta hai, isliye aam taur par body isse chhoti rehti hai.
-      if (body.length > 5_000_000) return send(res, 413, { error: 'body too large' });
-      const { messages, tools, model, provider } = JSON.parse(body || '{}');
+      const { messages, tools, model, provider, modelProvider } = await readJson(req, CHAT_BODY_LIMIT);
+      if (authed(req) !== userId) return send(res, 401, { error: 'unauthorized — pehle login karo' });
       if (!Array.isArray(messages)) return send(res, 400, { error: 'messages array chahiye' });
       // Image content sirf array form me aata hai (text + image_url parts) —
       // galat shape ho to 400, warna provider ko pass kar do.
-      const badContent = messages.some((m) => m && typeof m.content !== 'string' && !Array.isArray(m.content));
+      const badContent = messages.some((m) => !m || (
+        typeof m.content !== 'string' && !Array.isArray(m.content)
+        && !(m.role === 'assistant' && m.content == null && Array.isArray(m.tool_calls))
+      ));
       if (badContent) return send(res, 400, { error: 'message content string ya array hona chahiye' });
       // Ek request me zyada se zyada 8 images — usse zyada vision cost aur
       // body dono bekaar badhte hain. Screenshot ho to chat() request ko
@@ -180,17 +216,26 @@ const server = http.createServer(async (req, res) => {
       if (provider && isAuto && allowed.allowedIds !== null && !allowed.allowedIds.includes(provider)) {
         return send(res, 403, { error: `Provider "${provider}" ka access tumhe nahi mila hai — admin se contact karo.` });
       }
-      const out = await chat(providers, model || 'auto', messages, tools, provider && isAuto ? provider : null, allowed);
+      const selectedProvider = isAuto ? provider : modelProvider;
+      if (!selectedProvider || selectedProvider === 'meta') {
+        allowed.metaModels = await getMetaModels(providers, allowed, { requestedModel: isAuto ? null : model });
+      }
+      const out = await chat(providers, model || 'auto', messages, tools, provider && isAuto ? provider : null, allowed, modelProvider);
       console.log(`served: ${userId} -> ${out.provider}/${out.model}${hasImage ? ` (${imageCount} image${imageCount > 1 ? 's' : ''})` : ''}`);
+      if (/^[\w./:+-]{1,160}$/.test(out.provider) && /^[\w./:+-]{1,160}$/.test(out.model)) {
+        res.setHeader('X-Dhanda-Provider', out.provider);
+        res.setHeader('X-Dhanda-Model', out.model);
+      }
       return send(res, 200, out.message);
     }
 
     return send(res, 404, { error: 'not found' });
   } catch (e) {
     console.log('error:', e.message);
+    if (e.status === 413) res.setHeader('Connection', 'close');
     // chat() se aayi status wali galti (jaise access denial = 403) wahi status rakhti hai.
     return send(res, e.status || 500, { error: e.message });
   }
 });
 
-server.listen(PORT, () => console.log('dhanda backend chal raha hai, port ' + PORT));
+server.listen(PORT, () => console.log('dhanda backend chal raha hai, port ' + (server.address()?.port ?? PORT)));

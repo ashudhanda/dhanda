@@ -187,7 +187,7 @@ test('vision: text-only flow waisa hi hai — pehla provider (meta) try hota hai
 test('vision: koi vision model configure na ho to saaf error, silent switch nahi', async () => {
   const { restore } = stubFetch();
   try {
-    const providers = buildProviders({ META_KEYS: 'meta-key', META_MODELS: 'muse-spark-1.3' });
+    const providers = buildProviders({ MISTRAL_KEYS: 'mistral-key', MISTRAL_MODELS: 'codestral' });
     const imageMsg = [{ role: 'user', content: buildImageMessageContent('ye kya hai?', { dataUrl: 'data:image/jpeg;base64,xxx' }) }];
     await assert.rejects(() => chat(providers, 'auto', imageMsg, [], null, { allowedIds: null, isAdmin: true }), /vision model/i);
   } finally { restore(); }
@@ -196,15 +196,16 @@ test('vision: koi vision model configure na ho to saaf error, silent switch nahi
 test('vision: specific text-only model + image = saaf error', async () => {
   const { restore } = stubFetch();
   try {
-    const providers = buildProviders(visionEnv);
+    const providers = buildProviders({ ...visionEnv, MISTRAL_KEYS: 'mistral-key', MISTRAL_MODELS: 'codestral' });
     const imageMsg = [{ role: 'user', content: buildImageMessageContent('ye kya hai?', { dataUrl: 'data:image/jpeg;base64,xxx' }) }];
-    await assert.rejects(() => chat(providers, 'muse-spark-1.3', imageMsg, [], null, { allowedIds: null, isAdmin: true }), /image nahi dekh sakta/i);
+    await assert.rejects(() => chat(providers, 'codestral', imageMsg, [], null, { allowedIds: null, isAdmin: true }), /image nahi dekh sakta/i);
   } finally { restore(); }
 });
 
 test('vision: DHANDA_VISION_MODELS env override karta hai', () => {
   assert.deepEqual(getVisionModels({ DHANDA_VISION_MODELS: 'openrouter/google/gemma-4-31b-it:free' }), ['openrouter/google/gemma-4-31b-it:free']);
-  assert.deepEqual(getVisionModels({}), ['gemini/gemini-3.8-flash', 'openrouter/google/gemma-4-31b-it:free']);
+  assert.ok(getVisionModels({}).includes('gemini/gemini-3.8-flash'));
+  assert.ok(getVisionModels({}).includes('meta/muse-spark-1.3'));
 });
 
 // ---- 4. Per-user API keys (admin Azure me set karta hai) ----

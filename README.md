@@ -1,6 +1,6 @@
-# dhanda — personal terminal coding agent
+# Dhanda
 
-Chat + code + file likhna. Bas. Personal use ke liye, 3-4 PC par.
+VS Code terminal ke liye React coding assistant. Dhanda simple JSX, CSS, HTML aur JavaScript likhta hai. Naye project mein reusable JSX ke liye src/components aur page JSX ke liye src/pages use karta hai.
 
 ## User ka kaam (bas itna hi)
 
@@ -10,7 +10,7 @@ dhanda
 ```
 
 Pehli baar ID + password poochha jayega (jo admin ne diya ho) — password type karte waqt screen par nahi dikhega. Uske baad session save ho jayega, dobara login nahi poochha jayega. PC par koi env var, koi key, koi extra setup nahi chahiye.
-Default model **auto** hai — pehle configured provider ka pehla model chalta hai (order: Meta, phir Groq, Gemini, OpenRouter, phir baaki). Badalna ho to chat me `/model` likho.
+VS Code mein React project folder kholo aur integrated terminal se `dhanda` chalao. `/` aur Enter se menu kholo. ↑/↓ aur Enter se Model, Provider, Image ya Screenshot chuno. Auto pehle available configured model se shuru hota hai.
 
 ## Design (ek line me)
 
@@ -18,6 +18,7 @@ Default model **auto** hai — pehle configured provider ka pehla model chalta h
 
 - PC par koi API key nahi rehti. Key sirf server ke env vars me hai.
 - Tools (file padhna/likhna, command chalana) PC par chalte hain — files to PC ki hain.
+- AI project ke andar nested folders aur poori files direct likh sakta hai. Diff aur confirmation ke liye `dhanda --review-writes` use karo. Shell command se pehle exact command aur folder dikhte hain. `y` ya `approve` se allow karo.
 - Sirf AI wali call server par jati hai, server key laga ke provider ko bhejta hai.
 - Backend URL package ke `lib/defaults.js` me baked hai (publish se pehle ek baar bharna hai).
 - Chat history server par kabhi save nahi hoti — har request stateless hai, history sirf us PC ke chat me rehti hai.
@@ -49,6 +50,7 @@ node scripts/users.js list           # sirf ids dikhengi, password/hash kabhi na
 - Logout: `dhanda --logout` ya chat me `/logout`.
 - Bina login ke `/chat` aur `/models` par 401 milta hai. Galat password par 401, aur login par per-IP rate limit (10/min) brute force rokne ke liye.
 - Server restart ke baad bhi session chalta hai (sessions file me save hote hain). Naya user bina server restart ke chalne lagta hai.
+- Admin user remove kare to us ID ke sessions aur provider grants bhi delete hote hain.
 
 ## Project memory (v0.5.0) — Dhanda ko yaad rehta hai tum kis kaam par the
 
@@ -67,7 +69,13 @@ Yaad rakhta hai: current task (ek line), facts, open todos, files read/written, 
 
 Puri chat har message ke baad **sirf is PC par** `~/.dhanda/chats/<project>-<hash>.json` me save hoti hai. Terminal band/delete karke Dhanda dobara kholo usi directory me — pichli chat restore ho jayegi (`Pichli chat restore ho gayi (N messages)`) aur AI ko pura context milega, dobara sab batana nahi padega. Screenshots disk par save nahi hoti, unki jagah sirf note rehta hai. Nayi chat ke liye `/clear` — saved history saaf ho jayegi, project memory rehti hai. Caps: last 120 messages, taaki token budget aur server body limit safe rahe.
 
-## Screenshot — /ss full screen + clipboard auto-detect (v0.5.0, multi v0.7.0, /ss v0.8.0, Windows-first)
+Ye cap live chat context par bhi lagti hai. Jaldi bheje gaye messages ek-ek karke process honge. `/remember` ka fact agle AI request mein include hota hai.
+
+## Screenshots and images
+
+`/image "path"` se PNG, JPEG ya WebP attach karo. Phir prompt likho ya image-only request ke liye Enter dabao. Ek image 3 MB tak ho sakti hai. `/image "path" message` turant bhejta hai.
+
+Windows par pehla successful jawab aane par Dhanda ki capture JPEG Recycle Bin mein jaati hai. Agle tool requests text summary use karte hain. Failed request ke screenshots `/retry` ke liye available hote hain. Manually attach ki gayi image ki original file apni jagah rehti hai.
 
 Sabse aasan tareeka: chat me `/ss` likho — Dhanda khud **pura screen** (saare monitors) ka screenshot leke attach kar dega, phir apna message likho. Ya `/ss ye error kya hai?` likho — screenshot ke saath message turant bhej diya jayega. Win+Shift+S ki zaroorat nahi.
 
@@ -78,22 +86,29 @@ Clipboard wala tareeka bhi hai:
 3. Lagatar aur screenshot lo — jaise ek ke baad ek 4 screenshot — sab queue me judte jayenge: `Screenshot 2 attached`, `Screenshot 3 attached`, `Screenshot 4 attached`. Zyada se zyada 8 ek message me.
 4. Message type karke bhejo — sab screenshots ek hi message me, order ke saath attach hongi, aur jawab sabko ek saath dekh ke aayega. Ignore karna ho to `/skipshot` likho, saari pending screenshots hat jayengi.
 
-Clipboard image PowerShell (`Get-Clipboard -Format Image`) se li jati hai aur .NET se 1280px / JPEG q68 tak shrink hoti hai, taaki 4 screenshots wali request bhi server ke 5 MB body limit ke andar rahe aur fast jaye. Images sirf pehli baar bheji jati hain — history me unki jagah ek note rehta hai, taaki baad ke turns me wahi images dobara na jayein. Band karna ho to `DHANDA_NO_CLIPBOARD=1` set karo. Non-Windows par ye feature chupchaap band rehta hai, chat normal chalti hai.
+Windows clipboard detection background mein chalti hai. Text request PowerShell capture ka wait nahi karti. Captures 1280px tak JPEG mein compress hote hain. Combined chat request limit 5 MB hai. Clipboard detection band karne ke liye `DHANDA_NO_CLIPBOARD=1` set karo.
 
-Server side: screenshot wala message **sirf vision-capable model ko** jata hai, text-only model ko kabhi nahi (default: `gemini/gemini-3.8-flash`, phir `openrouter/google/gemma-4-31b-it:free`). 4 screenshots hon to chaaron ek hi vision request me jati hain, alag-alag request nahi banti — isliye jawab fast aata hai aur model sabko ek saath dekhta hai. Azure par `DHANDA_VISION_MODELS` env var se override karo — us provider ki KEYS bhi set honi chahiye. Koi vision model configure na ho to saaf error milta hai, text-only model par chupchaap switch nahi hota. Specific text-only model (`/model muse-spark-1.3`) + screenshot = saaf error.
+Backend images ko supported vision model par route karta hai. Supported Meta Spark, Ember aur Wonder models bhi screenshot input le sakte hain. Server par `DHANDA_VISION_MODELS` se list configure kar sakte ho.
 
 ## Chat me shortcuts
 
+Quick menu ke liye `/` likhkar Enter dabao. Command ka prefix likhkar Tab se complete karo.
+
 ```
-/model <name|number>   model badlo (bina arg ke list dikhegi)
+/model [name|number]   Auto ya model chuno. Picker mein number ya ↑/↓ + Enter use karo.
   example: /model 2  ya  /model gemini-2.5-flash
 /models                available models dekho
+/provider              arrow menu se provider chuno
+/image "path" [text]    PNG, JPEG ya WebP attach karo
 /ss [message]          pura screen ka screenshot attach karo
+/retry                 last failed prompt isi session mein dobara bhejo
 /clear                 nayi chat (saved history saaf)
 /logout                logout karke band karo
 /help                  shortcuts ki list
 /exit                  band karo
 ```
+
+`/retry` screenshot aur poore ho chuke tool steps ke results saath rakhta hai. `/skipshot` se retry ke screenshots hata sakte ho.
 
 Startup flags bhi hain: `dhanda -m <model>` (specific model se shuru), `dhanda --list-models`, `dhanda --logout`.
 
@@ -101,6 +116,7 @@ Startup flags bhi hain: `dhanda -m <model>` (specific model se shuru), `dhanda -
 
 - **Default (auto):** order Meta → Groq → Gemini → OpenRouter → baaki free providers. Jo provider configure nahi hai, wo skip hota hai — isliye OpenRouter-only setup par auto seedha OpenRouter chalata hai.
 - **Specific:** `-m` ya `/model` se jo model chuno, sirf wahi chalega — silently switch nahi hoga.
+- Agar ek model naam kai providers mein hai, `/model <number>` ya `/model <provider>/<model>` se exact provider chuno. `/provider` auto mode mein text aur screenshot dono par apply hota hai.
 
 ## Server setup (EK BAAR, publish se pehle)
 
@@ -117,7 +133,7 @@ node server.js
 ```
 Poori list `.env.example` me hai — jo provider nahi chahiye, uski keys khali chhodo, wo skip ho jayega. Host par terminal na mile to `DHANDA_BOOTSTRAP_USER` + `DHANDA_BOOTSTRAP_PASSWORD` env vars se user ban jayega (server start par, hash karke).
 
-- **Meta note (verified):** provider ka naam `meta` hai. Default base URL `https://api.meta.ai/v1` hai (Meta Model API, OpenAI-compatible). Verified models: `muse-spark-1.3` (latest, default), `muse-spark-1.2`, `muse-spark-1.1`, `muse-wonder-1.0` (contributor variants `-contributor` bhi hain, par wo tumhare prompts par train kar sakte hain, isliye default list me nahi hain). Purana Llama API (`api.llama.com`) retired hai. Kisi gateway ka URL ho to `META_BASE_URL` se override karo, aur `META_MODELS` me apne model names comma-separated daalo.
+- **Meta:** Backend par `META_KEYS` ya `MODEL_API_KEY` set karo. Dhanda har allowed key ke live model catalog ko cache karta hai. `META_MODELS` preference order aur fallback deta hai. Coding ke liye chat model chuno. Contributor variants explicitly select karne par use hote hain. [Meta model list](https://dev.meta.ai/docs/api-reference/models/list-models)
 - **Deploy (current host: Azure App Service, Free F1, Central India):** Deployment Center me repo `ashudhanda/dhanda` (branch `main`) connect karo, Startup Command `npm start`, aur Application settings me keys daalo. App Service ka `/home/site/wwwroot` writable hai, to `./users.json` default hi chalega (SnapDeploy par read-only tha, isliye wahan `/tmp` chahiye tha). Alternative: Render (`render.yaml` service bana dega, `sync: false` wali values dashboard me set karo, file me kabhi nahi).
 - **Rate limits:** chat har user ke liye 120 req/min, login har IP ke liye 10 req/min.
 - Alternative hosting: Railway free tier, ya apna ek PC + Tailscale private network (URL public hi nahi hoga).
@@ -167,5 +183,5 @@ Dobara publish karna ho to `package.json` me version badhana padega (0.1.0 → 0
 ## Tests
 
 ```bash
-npm test   # node --test test/dhanda.test.mjs — memory, chat persistence, clipboard, /ss, vision routing, --help
+npm test
 ```

@@ -2,3 +2,8 @@ node_modules/
 .env
 users.json
 sessions.json
+user-access.json
+users.json.lock
+users.json.*.tmp
+sessions.json.*.tmp
+user-access.json.*.tmp
