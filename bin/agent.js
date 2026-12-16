@@ -12,7 +12,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
-import { DEFAULT_SERVER_URL } from '../lib/defaults.js';
+import { DEFAULT_SERVER_URLS } from '../lib/defaults.js';
+import { serverUrls, fetchWithFallback } from '../lib/server-client.js';
 import { randomQuote, formatQuote, listCategories, quotesIn } from '../lib/quotes.js';
 import {
   loadProjectMemory, saveProjectMemory, addFact, recordFile, recordError,
@@ -24,8 +25,21 @@ import { runLocalTool } from '../lib/local-tools.js';
 
 const execAsync = promisify(exec);
 
-// Env var mile to wahi jeetta hai, warna package ka baked default server chalta hai.
-const SERVER = (process.env.DHANDA_SERVER_URL || DEFAULT_SERVER_URL || 'http://localhost:3000').replace(/\/+$/, '');
+// Env var mile to wahi jeetta hai, warna package ke baked default servers chalte hain.
+// Pehla server primary hai; wo jawab na de to standby apne aap try hota hai.
+const SERVERS = serverUrls(process.env, DEFAULT_SERVER_URLS);
+let SERVER = SERVERS[0] || 'http://localhost:3000';
+
+// Jo server jawab de, use yaad rakho — agli requests wahi se shuru hongi.
+async function serverFetch(path, options) {
+  const ordered = [SERVER, ...SERVERS.filter(s => s !== SERVER)];
+  const { res, server } = await fetchWithFallback(ordered, path, options);
+  if (server !== SERVER) {
+    console.log(`(primary server jawab nahi de raha — backup server use ho raha hai: ${server})`);
+    SERVER = server;
+  }
+  return res;
+}
 const SESSION_FILE = path.join(os.homedir(), '.dhanda', 'session.json');
 
 const args = process.argv.slice(2);
@@ -130,7 +144,7 @@ async function serverLogout() {
   const s = loadSession();
   if (!s || !s.token) return;
   try {
-    await fetch((s.server || SERVER) + '/logout', {
+    await serverFetch('/logout', {
       method: 'POST',
       headers: { Authorization: `Bearer ${s.token}` },
       signal: AbortSignal.timeout(5000),
@@ -352,7 +366,7 @@ async function callServer(msgs, route) {
   if (Buffer.byteLength(bodyText) > 4_900_000) {
     throw new Error('Message bahut bada hai (5 MB server limit) — kam screenshots bhejo, ya /clear karke dobara try karo.');
   }
-  const res = await fetch(SERVER + '/chat', {
+  const res = await serverFetch('/chat', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}` },
     body: bodyText,
@@ -375,7 +389,7 @@ async function callServer(msgs, route) {
 }
 
 async function fetchModels() {
-  const res = await fetch(SERVER + '/models', {
+  const res = await serverFetch('/models', {
     headers: { Authorization: `Bearer ${TOKEN}` },
     signal: AbortSignal.timeout(15_000),
   });
@@ -813,7 +827,7 @@ function loginFailed(msg) {
 
 async function doLogin(id, pw) {
   try {
-    const res = await fetch(SERVER + '/login', {
+    const res = await serverFetch('/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, password: pw }),
@@ -856,9 +870,10 @@ async function handleLine(line) {
 async function startup() {
   const session = loadSession();
   let authed = false;
-  if (session && session.server === SERVER && session.token) {
+  if (session && SERVERS.includes(session.server) && session.token) {
+    SERVER = session.server;
     try {
-      const me = await fetch(SERVER + '/me', {
+      const me = await serverFetch('/me', {
         headers: { Authorization: 'Bearer ' + session.token },
         signal: AbortSignal.timeout(15_000),
       });
@@ -866,6 +881,7 @@ async function startup() {
         TOKEN = session.token;
         USER_ID = (await me.json()).userId;
         authed = true;
+        if (session.server !== SERVER) saveSession({ server: SERVER, token: TOKEN, userId: USER_ID });
       } else if (me.status === 401) {
         clearSession();
         console.log('Session khatam ho gaya — isi ID se doosri jagah login hua hai, isliye is PC ka session band kar diya gaya. Dobara login karo.');
