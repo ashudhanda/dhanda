@@ -720,7 +720,7 @@ async function sendTurn(turn) {
       if (!Array.isArray(msg.tool_calls) || !msg.tool_calls.length) {
         request.push(msg);
         aiReply = String(msg.content || '');
-        console.log('\nAI:', aiReply, '\n');
+        console.log('\n' + aiReply + '\n');
         break;
       }
       const results = [];
@@ -755,7 +755,7 @@ async function sendTurn(turn) {
         results.push({ role: 'tool', tool_call_id: tc.id, content: out });
       }
       request.push({ ...msg, content: msg.content ?? '' }, ...results);
-      if (turn.rounds === 9) { aiReply = '10 round ho gaye, ruk raha hoon.'; console.log('\nAI: 10 round ho gaye, ruk raha hoon.\n'); }
+      if (turn.rounds === 9) { aiReply = '10 round ho gaye, ruk raha hoon.'; console.log('\n10 round ho gaye, ruk raha hoon.\n'); }
     }
   } catch (e) {
     if (e.status === 401 && state === 'chat') {
