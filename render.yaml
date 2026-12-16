@@ -1,77 +1,48 @@
-# Render deploy — repo connect karke ye file khud service bana degi.
-# Keys kabhi is file me mat likhna: sync: false wali values Render dashboard me set hoti hain.
-# NOTE: current host Azure App Service hai; ye file sirf Render alternative ke liye rakhi hai.
+# Render standby server — Azure primary ke backup ke liye.
+# Deploy: Render dashboard -> New -> Blueprint -> ye repo connect karo.
+# Free plan par disk temporary hoti hai, isliye users/sessions/access
+# Turso (shared cloud SQLite) me rehte hain — Azure aur Render dono
+# ek hi database padhte hain. TURSO_* env vars zaroor set karna.
+# Free instance 15 min idle ke baad sota hai — UptimeRobot se har
+# 5 minute me is URL par ping lagao taaki standby hamesha jaaga rahe.
 services:
   - type: web
-    name: dhanda-backend
-    env: node
+    name: dhanda
+    runtime: node
+    plan: free
+    region: singapore
     buildCommand: npm install
-    startCommand: node server.js
+    startCommand: npm start
     healthCheckPath: /
     envVars:
-      - key: DHANDA_SECRET
+      - key: NODE_VERSION
+        value: "22"
+      # ---- Shared database (zaroori) ----
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false
+      # ---- Admin / bootstrap ----
+      - key: DHANDA_ADMIN_USER
         sync: false
       - key: DHANDA_BOOTSTRAP_USER
         sync: false
       - key: DHANDA_BOOTSTRAP_PASSWORD
         sync: false
+      # ---- Provider keys (Azure wali hi values yahan bhi daalo) ----
+      - key: META_KEYS
+        sync: false
+      - key: META_MODELS
+        sync: false
+      - key: META_BASE_URL
+        sync: false
+      - key: GEMINI_KEYS
+        sync: false
+      - key: GROQ_KEYS
+        sync: false
       - key: OPENROUTER_KEYS
         sync: false
       - key: OPENROUTER_MODELS
         sync: false
-      - key: GROQ_KEYS
-        sync: false
-      - key: GROQ_MODELS
-        sync: false
-      - key: GEMINI_KEYS
-        sync: false
-      - key: GEMINI_MODELS
-        sync: false
-      - key: META_KEYS
-        sync: false
-      - key: META_BASE_URL
-        sync: false
-      - key: META_MODELS
-        sync: false
-      - key: MISTRAL_KEYS
-        sync: false
-      - key: MISTRAL_MODELS
-        sync: false
-      - key: SAMBANOVA_KEYS
-        sync: false
-      - key: SAMBANOVA_MODELS
-        sync: false
-      - key: COHERE_KEYS
-        sync: false
-      - key: COHERE_MODELS
-        sync: false
-      - key: NVIDIA_KEYS
-        sync: false
-      - key: NVIDIA_MODELS
-        sync: false
-      - key: CEREBRAS_KEYS
-        sync: false
-      - key: CEREBRAS_MODELS
-        sync: false
-      - key: CLOUDFLARE_KEYS
-        sync: false
-      - key: CLOUDFLARE_ACCOUNT_ID
-        sync: false
-      - key: CLOUDFLARE_MODELS
-        sync: false
-      - key: ZAI_KEYS
-        sync: false
-      - key: ZAI_MODELS
-        sync: false
-      - key: DEEPSEEK_KEYS
-        sync: false
-      - key: DEEPSEEK_MODELS
-        sync: false
-      - key: CUSTOM_NAME
-        sync: false
-      - key: CUSTOM_BASE_URL
-        sync: false
-      - key: CUSTOM_KEYS
-        sync: false
-      - key: CUSTOM_MODELS
-        sync: false
+      # Per-user keys (jaise GEMINI_KEYS_ABHISHEK) Render dashboard se
+      # alag se add kar do — Azure par jo hain wahi yahan bhi chahiye.
