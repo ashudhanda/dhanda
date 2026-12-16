@@ -18,11 +18,14 @@
 // zaroorat nahi — wo hamesha saare configured providers use kar sakta hai.
 
 import fs from 'node:fs';
-import { loadUsers, saveUsers, loadSessions, saveSessions, deleteSessionsForUser, loadAccess, saveAccess, hashPassword, withAuthLock } from '../lib/auth.js';
+import { deleteSessionsForUser, hashPassword } from '../lib/auth.js';
+import { createStorage } from '../lib/storage.js';
 
-const FILE = process.env.DHANDA_USERS_FILE || './users.json';
-const SESSIONS = process.env.DHANDA_SESSIONS_FILE || './sessions.json';
-const ACCESS = process.env.DHANDA_ACCESS_FILE || './user-access.json';
+// Storage env se chunta hai: TURSO_DATABASE_URL set ho to shared cloud
+// database (Azure + Render dono ke users ek jagah), warna local files.
+// Turso mode me ye script kahin se bhi chal sakti hai jahan env set ho.
+const storage = createStorage();
+await storage.init();
 const [cmd, id, arg] = process.argv.slice(2);
 
 // TTY par: raw mode me char-by-char padho, kuch echo nahi hota.
@@ -65,57 +68,57 @@ async function readPasswords() {
 
 if (cmd === 'add') {
   if (!id) { console.log('Usage: node scripts/users.js add <id>'); process.exit(1); }
-  if (Object.hasOwn(loadUsers(FILE), id)) { console.log(`User "${id}" pehle se hai.`); process.exit(1); }
+  if (Object.hasOwn(await storage.loadUsers(), id)) { console.log(`User "${id}" pehle se hai.`); process.exit(1); }
   const [pw1, pw2] = await readPasswords();
   if (!pw1 || pw1 !== pw2) { console.log('Password match nahi hua.'); process.exit(1); }
-  const created = await withAuthLock(FILE, () => {
-    const users = loadUsers(FILE);
+  const created = await storage.withLock(async () => {
+    const users = await storage.loadUsers();
     if (Object.hasOwn(users, id)) return false;
-    const sessions = loadSessions(SESSIONS);
-    if (deleteSessionsForUser(sessions, id)) saveSessions(SESSIONS, sessions);
-    saveUsers(FILE, { ...users, [id]: hashPassword(pw1) });
+    const sessions = await storage.loadSessions();
+    if (deleteSessionsForUser(sessions, id)) await storage.saveSessions(sessions);
+    await storage.saveUsers({ ...users, [id]: hashPassword(pw1) });
     return true;
   });
   if (!created) { console.log(`User "${id}" pehle se hai.`); process.exit(1); }
   console.log(`User "${id}" ban gaya.`);
 } else if (cmd === 'remove') {
   if (!id) { console.log('Usage: node scripts/users.js remove <id>'); process.exit(1); }
-  const removed = await withAuthLock(FILE, () => {
-    const users = loadUsers(FILE);
+  const removed = await storage.withLock(async () => {
+    const users = await storage.loadUsers();
     if (!Object.hasOwn(users, id)) return false;
-    const sessions = loadSessions(SESSIONS);
-    if (deleteSessionsForUser(sessions, id)) saveSessions(SESSIONS, sessions);
-    const access = loadAccess(ACCESS);
+    const sessions = await storage.loadSessions();
+    if (deleteSessionsForUser(sessions, id)) await storage.saveSessions(sessions);
+    const access = await storage.loadAccess();
     if (Object.hasOwn(access, id)) {
       delete access[id];
-      saveAccess(ACCESS, access);
+      await storage.saveAccess(access);
     }
     delete users[id];
-    saveUsers(FILE, users);
+    await storage.saveUsers(users);
     return true;
   });
   if (!removed) { console.log(`User "${id}" nahi mila.`); process.exit(1); }
   console.log(`User "${id}" aur uske sessions aur provider grants hata diye gaye.`);
 } else if (cmd === 'list') {
-  const ids = Object.keys(loadUsers(FILE));
+  const ids = Object.keys(await storage.loadUsers());
   console.log(ids.length ? ids.join('\n') : '(koi user nahi)');
 } else if (cmd === 'access') {
   if (!id) { console.log('Usage: node scripts/users.js access <id> <provider1,provider2,...> | list | clear'); process.exit(1); }
   if (arg === 'list') {
-    const grants = loadAccess(ACCESS)[id];
+    const grants = (await storage.loadAccess())[id];
     console.log(grants && grants.length ? grants.join('\n') : `(koi access nahi — user "${id}" ko koi provider nahi milega)`);
   } else if (arg === 'clear') {
-    await withAuthLock(FILE, () => {
-      const access = loadAccess(ACCESS);
+    await storage.withLock(async () => {
+      const access = await storage.loadAccess();
       delete access[id];
-      saveAccess(ACCESS, access);
+      await storage.saveAccess(access);
     });
     console.log(`User "${id}" ki access hata di gayi.`);
   } else if (arg) {
     const grants = arg.split(',').map(s => s.trim()).filter(Boolean);
-    await withAuthLock(FILE, () => {
-      if (!Object.hasOwn(loadUsers(FILE), id)) console.log(`Warning: user "${id}" abhi users file me nahi hai — grant phir bhi save ho gayi hai.`);
-      saveAccess(ACCESS, { ...loadAccess(ACCESS), [id]: grants });
+    await storage.withLock(async () => {
+      if (!Object.hasOwn(await storage.loadUsers(), id)) console.log(`Warning: user "${id}" abhi users me nahi hai — grant phir bhi save ho gayi hai.`);
+      await storage.saveAccess({ ...(await storage.loadAccess()), [id]: grants });
     });
     console.log(`User "${id}" ki access set ho gayi: ${grants.join(', ') || '(koi nahi)'}`);
   } else {
@@ -145,9 +148,9 @@ if (cmd === 'add') {
     if (!pw) { console.log(`failed: ${uid} — password nahi mila`); failed++; continue; }
     additions.push([uid, pw]);
   }
-  const { created, skipped } = await withAuthLock(FILE, () => {
-    const users = Object.assign(Object.create(null), loadUsers(FILE));
-    const sessions = loadSessions(SESSIONS);
+  const { created, skipped } = await storage.withLock(async () => {
+    const users = Object.assign(Object.create(null), await storage.loadUsers());
+    const sessions = await storage.loadSessions();
     let revoked = 0;
     let created = 0;
     let skipped = 0;
@@ -158,8 +161,8 @@ if (cmd === 'add') {
       created++;
       console.log(`created: ${uid}`);
     }
-    if (revoked) saveSessions(SESSIONS, sessions);
-    if (created) saveUsers(FILE, users);
+    if (revoked) await storage.saveSessions(sessions);
+    if (created) await storage.saveUsers(users);
     return { created, skipped };
   });
   console.log(`Bulk khatam: ${created} ban gaye, ${skipped} skip hue, ${failed} fail hue.`);
