@@ -3,15 +3,27 @@
     "dhanda": "./bin/agent.js"
   },
   "description": "React-first terminal coding assistant for VS Code, with screenshots, local project tools and model selection.",
-  "files": ["bin/", "lib/chat-history.js", "lib/clipboard.js", "lib/defaults.js", "lib/local-tools.js", "lib/memory.js", "lib/quotes.js"],
+  "files": [
+    "bin/",
+    "lib/chat-history.js",
+    "lib/clipboard.js",
+    "lib/defaults.js",
+    "lib/local-tools.js",
+    "lib/memory.js",
+    "lib/quotes.js",
+    "lib/server-client.js"
+  ],
   "engines": {
     "node": ">=18"
   },
   "name": "dhanda",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/dhanda.test.mjs test/regressions.test.mjs"
+    "test": "node --test test/dhanda.test.mjs test/regressions.test.mjs test/storage.test.mjs"
   },
   "type": "module",
-  "version": "0.9.1"
+  "version": "0.9.1",
+  "dependencies": {
+    "@libsql/client": "^0.18.0"
+  }
 }
