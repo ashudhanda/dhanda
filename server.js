@@ -5,13 +5,15 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { buildProviders, listModels, getMetaModels, chat, messageHasImage } from './lib/providers.js';
-import { loadUsers, saveUsers, loadSessions, saveSessions, createSession, validateSession, deleteSessionsForUser, deleteSession, loadAccess, verifyPassword, hashPassword, withAuthLock } from './lib/auth.js';
+import { createSession, validateSession, deleteSessionsForUser, deleteSession, verifyPassword, hashPassword } from './lib/auth.js';
+import { createStorage } from './lib/storage.js';
 
 const PORT = process.env.PORT || 3000;
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
-const USERS_FILE = process.env.DHANDA_USERS_FILE || './users.json';
-const SESSIONS_FILE = process.env.DHANDA_SESSIONS_FILE || './sessions.json';
-const ACCESS_FILE = process.env.DHANDA_ACCESS_FILE || './user-access.json';
+// Users/sessions/access storage: TURSO_DATABASE_URL set ho to shared
+// cloud database (Azure + Render dono ek hi data), warna local files.
+const storage = createStorage();
+await storage.init();
 const LOGIN_BODY_LIMIT = 64 * 1024;
 const CHAT_BODY_LIMIT = 5_000_000;
 // Admin: DHANDA_ADMIN_USER ho to wahi, warna bootstrap user, warna koi admin nahi.
@@ -30,23 +32,24 @@ const bootstrapUser = String(process.env.DHANDA_BOOTSTRAP_USER || '').trim();
 const bootstrapPass = process.env.DHANDA_BOOTSTRAP_PASSWORD || '';
 if (bootstrapUser && bootstrapPass) {
   try {
-    await withAuthLock(USERS_FILE, () => {
-      const users = loadUsers(USERS_FILE);
+    await storage.withLock(async () => {
+      const users = await storage.loadUsers();
       if (Object.hasOwn(users, bootstrapUser)) return;
-      const sessions = loadSessions(SESSIONS_FILE);
-      if (deleteSessionsForUser(sessions, bootstrapUser)) saveSessions(SESSIONS_FILE, sessions);
-      saveUsers(USERS_FILE, { ...users, [bootstrapUser]: hashPassword(bootstrapPass) });
+      const sessions = await storage.loadSessions();
+      if (deleteSessionsForUser(sessions, bootstrapUser)) await storage.saveSessions(sessions);
+      await storage.saveUsers({ ...users, [bootstrapUser]: hashPassword(bootstrapPass) });
       console.log(`bootstrap user ban gaya: ${bootstrapUser}`);
     });
   } catch (e) {
-    // Write fail (jaise SnapDeploy par /app read-only ho) to server crash
-    // na ho — saaf reason log karo, taaki admin sahi path set kar sake.
-    console.log(`bootstrap user nahi ban paya: ${e.message} — DHANDA_USERS_FILE ko writable path (jaise /tmp/users.json) par set karo`);
+    // Storage write fail ho to server crash na ho — saaf reason log karo,
+    // taaki admin sahi path/env set kar sake.
+    console.log(`bootstrap user nahi ban paya: ${e.message} — storage (${storage.kind}) check karo: file backend ho to DHANDA_USERS_FILE ko writable path (jaise /tmp/users.json) par set karo, Turso ho to TURSO_DATABASE_URL/TURSO_AUTH_TOKEN check karo`);
   }
 }
 
 console.log('Providers:', providers.map(p => `${p.id} (${p.keys.length} shared keys, ${Object.keys(p.perUserKeys || {}).length} users with own keys, ${p.models.length} models)`).join(' | ') || 'koi nahi');
-console.log('Users:', Object.keys(loadUsers(USERS_FILE)).join(', ') || '(koi nahi — pehle node scripts/users.js add <id> chalao)');
+console.log('Users:', Object.keys(await storage.loadUsers()).join(', ') || '(koi nahi — pehle node scripts/users.js add <id> chalao)');
+console.log('Storage:', storage.kind);
 
 function send(res, code, obj) {
   res.writeHead(code, { 'Content-Type': 'application/json' });
@@ -70,12 +73,12 @@ const loginRateOk = makeLimiter(10);
 
 // Har authenticated request par user ka wajood bhi check karo — user
 // remove hote hi uska token turant mar jata hai, expiry tak nahi chalta.
-function authed(req) {
+async function authed(req) {
   const m = (req.headers.authorization || '').match(/^Bearer (.+)$/);
   if (!m) return null;
-  const userId = validateSession(loadSessions(SESSIONS_FILE), m[1]);
+  const userId = validateSession(await storage.loadSessions(), m[1]);
   if (!userId) return null;
-  if (!Object.hasOwn(loadUsers(USERS_FILE), userId)) return null;
+  if (!Object.hasOwn(await storage.loadUsers(), userId)) return null;
   return userId;
 }
 
@@ -87,10 +90,10 @@ function authedToken(req) {
 // Access fresh padho (har request par) taaki admin ki grant bina restart ke chale.
 // Returns { allowedIds, isAdmin, userId }: allowedIds null = koi restriction nahi.
 // userId chat() ko chahiye — usi se us person ki apni API key chunti hai.
-function allowedFor(userId) {
+async function allowedFor(userId) {
   if (!ADMIN_USER) return { allowedIds: null, isAdmin: false, userId };
   if (userId === ADMIN_USER) return { allowedIds: null, isAdmin: true, userId };
-  const grants = loadAccess(ACCESS_FILE)[userId];
+  const grants = (await storage.loadAccess())[userId];
   if (!Array.isArray(grants)) return { allowedIds: [], isAdmin: false, userId };
   return { allowedIds: grants, isAdmin: false, userId };
 }
@@ -141,16 +144,16 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/login') {
       if (!loginRateOk(ip)) return send(res, 429, { error: 'bahut zyada login try — thoda ruk ke try karo' });
       const { id, password } = await readJson(req, LOGIN_BODY_LIMIT);
-      const login = await withAuthLock(USERS_FILE, () => {
-        const users = loadUsers(USERS_FILE);
+      const login = await storage.withLock(async () => {
+        const users = await storage.loadUsers();
         if (!Object.keys(users).length) return { status: 503, body: { error: 'koi user configure nahi hai — admin se contact karo' } };
         if (typeof id !== 'string' || !Object.hasOwn(users, id) || !verifyPassword(password, users[id])) {
           return { status: 401, body: { error: 'galat id ya password' } };
         }
-        const sessions = loadSessions(SESSIONS_FILE);
+        const sessions = await storage.loadSessions();
         deleteSessionsForUser(sessions, id);
         const token = createSession(sessions, id);
-        saveSessions(SESSIONS_FILE, sessions);
+        await storage.saveSessions(sessions);
         console.log(`login: ${id}`);
         return { status: 200, body: { token, userId: id } };
       });
@@ -160,26 +163,26 @@ const server = http.createServer(async (req, res) => {
     // Logout — server-side token delete karo (sirf local file hatana kaafi nahi).
     if (req.method === 'POST' && req.url === '/logout') {
       const t = authedToken(req);
-      if (t) await withAuthLock(USERS_FILE, () => {
-        const sessions = loadSessions(SESSIONS_FILE);
-        if (deleteSession(sessions, t)) saveSessions(SESSIONS_FILE, sessions);
+      if (t) await storage.withLock(async () => {
+        const sessions = await storage.loadSessions();
+        if (deleteSession(sessions, t)) await storage.saveSessions(sessions);
       });
       return send(res, 200, { ok: true });
     }
 
     // Session check (CLI startup par use hota hai).
     if (req.method === 'GET' && req.url === '/me') {
-      const userId = authed(req);
+      const userId = await authed(req);
       if (!userId) return send(res, 401, { error: 'unauthorized' });
       return send(res, 200, { userId });
     }
 
     // Neeche ke routes sirf logged-in users ke liye hain.
-    const userId = authed(req);
+    const userId = await authed(req);
     if (!userId) return send(res, 401, { error: 'unauthorized — pehle login karo' });
 
     if (req.method === 'GET' && req.url === '/models') {
-      const allowed = allowedFor(userId);
+      const allowed = await allowedFor(userId);
       const metaModels = await getMetaModels(providers, allowed, { wait: true });
       return send(res, 200, { models: listModels(providers, allowed.allowedIds, metaModels) });
     }
@@ -187,7 +190,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && req.url === '/chat') {
       if (!chatRateOk(userId)) return send(res, 429, { error: 'rate limit: thoda ruk ke try karo' });
       const { messages, tools, model, provider, modelProvider } = await readJson(req, CHAT_BODY_LIMIT);
-      if (authed(req) !== userId) return send(res, 401, { error: 'unauthorized — pehle login karo' });
+      if (await authed(req) !== userId) return send(res, 401, { error: 'unauthorized — pehle login karo' });
       if (!Array.isArray(messages)) return send(res, 400, { error: 'messages array chahiye' });
       // Image content sirf array form me aata hai (text + image_url parts) —
       // galat shape ho to 400, warna provider ko pass kar do.
@@ -202,7 +205,7 @@ const server = http.createServer(async (req, res) => {
       const imageCount = messages.reduce((n, m) => n + (Array.isArray(m.content) ? m.content.filter((p) => p && p.type === 'image_url').length : 0), 0);
       if (imageCount > 8) return send(res, 400, { error: 'Ek message me zyada se zyada 8 screenshots attach ho sakte hain — kam karke bhejo.' });
       const hasImage = messageHasImage(messages);
-      const allowed = allowedFor(userId);
+      const allowed = await allowedFor(userId);
       if (allowed.allowedIds !== null && !allowed.allowedIds.length) {
         return send(res, 403, { error: 'Tumhe koi provider access nahi mila hai — admin se contact karo.' });
       }
@@ -211,7 +214,7 @@ const server = http.createServer(async (req, res) => {
       // Access kabhi ignore nahi hota — chat() usko bhi enforce karta hai.
       const isAuto = !model || model === 'auto';
       if (provider && isAuto && !providers.some(p => p.id === provider)) {
-        return send(res, 400, { error: `Provider "${provider}" configure nahi hai — uski KEYS Azure ke Environment variables me add karo, koi code change nahi chahiye. Configure hue providers: ${providers.map(p => p.id).join(', ') || 'koi nahi'}` });
+        return send(res, 400, { error: `Provider "${provider}" configure nahi hai — uski KEYS server ke environment variables me add karo, koi code change nahi chahiye. Configure hue providers: ${providers.map(p => p.id).join(', ') || 'koi nahi'}` });
       }
       if (provider && isAuto && allowed.allowedIds !== null && !allowed.allowedIds.includes(provider)) {
         return send(res, 403, { error: `Provider "${provider}" ka access tumhe nahi mila hai — admin se contact karo.` });
