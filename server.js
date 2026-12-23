@@ -77,9 +77,12 @@ const loginRateOk = makeLimiter(10);
 async function authed(req) {
   const m = (req.headers.authorization || '').match(/^Bearer (.+)$/);
   if (!m) return null;
-  const userId = validateSession(await storage.loadSessions(), m[1]);
+  // Sessions + users dono Turso se aate hain — parallel padho, warna har
+  // request par do round trip serial me lagte hain.
+  const [sessions, users] = await Promise.all([storage.loadSessions(), storage.loadUsers()]);
+  const userId = validateSession(sessions, m[1]);
   if (!userId) return null;
-  if (!Object.hasOwn(await storage.loadUsers(), userId)) return null;
+  if (!Object.hasOwn(users, userId)) return null;
   return userId;
 }
 
@@ -190,14 +193,16 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'GET' && req.url === '/models') {
       const allowed = await allowedFor(userId);
-      const metaModels = await getMetaModels(providers, allowed, { wait: true });
+      // wait:false — catalog cache se jawab do, refresh background me hoga.
+      // wait:true par har cache expiry ke baad /models Meta catalog ke
+      // jawab tak (2.5s tak) ruk jata tha.
+      const metaModels = await getMetaModels(providers, allowed, { wait: false });
       return send(res, 200, { models: listModels(providers, allowed.allowedIds, metaModels) });
     }
 
     if (req.method === 'POST' && req.url === '/chat') {
       if (!chatRateOk(userId)) return send(res, 429, { error: 'rate limit: thoda ruk ke try karo' });
       const { messages, tools, model, provider, modelProvider } = await readJson(req, CHAT_BODY_LIMIT);
-      if (await authed(req) !== userId) return send(res, 401, { error: 'unauthorized — pehle login karo' });
       if (!Array.isArray(messages)) return send(res, 400, { error: 'messages array chahiye' });
       // Image content sirf array form me aata hai (text + image_url parts) —
       // galat shape ho to 400, warna provider ko pass kar do.

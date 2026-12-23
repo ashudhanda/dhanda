@@ -421,3 +421,9 @@ test('auth lock releases after a failed update so the operation can be retried',
   await assert.rejects(withAuthLock(filename, () => { throw new Error('fixture failure'); }), /fixture failure/);
   assert.equal(await withAuthLock(filename, () => 'retried'), 'retried');
 });
+
+test('groq defaults: free key par na chalne wale llama models list me nahi hain', () => {
+  const groq = buildProviders({ GROQ_KEYS: 'k' }).find(p => p.id === 'groq');
+  assert.ok(groq.models.length >= 3);
+  assert.ok(!groq.models.some(m => m.startsWith('llama-')));
+});
