@@ -99,6 +99,7 @@ Quick menu ke liye `/` likhkar Enter dabao. Command ka prefix likhkar Tab se com
   example: /model 2  ya  /model gemini-2.5-flash
 /models                available models dekho
 /provider              arrow menu se provider chuno
+/server [name|number]  server dekho/badlo (azure ya render)
 /image "path" [text]    PNG, JPEG ya WebP attach karo
 /ss [message]          pura screen ka screenshot attach karo
 /retry                 last failed prompt isi session mein dobara bhejo
@@ -109,6 +110,8 @@ Quick menu ke liye `/` likhkar Enter dabao. Command ka prefix likhkar Tab se com
 ```
 
 `/retry` screenshot aur poore ho chuke tool steps ke results saath rakhta hai. `/skipshot` se retry ke screenshots hata sakte ho.
+
+Do server hain — Azure (primary) aur Render (standby), dono ek hi shared database padhte hain isliye login aur chat dono par chalte hain. `/server` se khud badal sakte ho (`/server render`, `/server azure`, ya number). Ek server jawab na de (network error, timeout ya 5xx) to CLI khud doosre par switch ho jata hai aur bata bhi deta hai; choice yaad rehti hai. Apna server chalana ho to `DHANDA_SERVER_URL` ya `DHANDA_SERVER_URLS` (comma list) env var set karo — env hamesha baked defaults se jeetta hai.
 
 Startup flags bhi hain: `dhanda -m <model>` (specific model se shuru), `dhanda --list-models`, `dhanda --logout`.
 

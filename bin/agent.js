@@ -4,7 +4,7 @@
 // Pehli baar ID + password poochha jayega (jo admin ne diya ho), phir session save ho jayega.
 // Login ek state machine se hota hai (question() nahi) taaki fast/piped input bhi na khoye.
 // Usage: dhanda | dhanda -m <model> | dhanda --list-models | dhanda --logout
-// Chat me shortcuts: /model, /models, /provider, /autoswitch, /whoami, /read, /quotes, /help, /clear, /delete, /logout, /exit
+// Chat me shortcuts: /model, /models, /provider, /server, /autoswitch, /whoami, /read, /quotes, /help, /clear, /delete, /logout, /exit
 
 import readline from 'node:readline';
 import fs from 'node:fs';
@@ -12,35 +12,53 @@ import os from 'node:os';
 import path from 'node:path';
 import { exec } from 'node:child_process';
 import { promisify } from 'node:util';
-import { DEFAULT_SERVER_URLS } from '../lib/defaults.js';
-import { serverUrls, fetchWithFallback } from '../lib/server-client.js';
+import { DEFAULT_SERVERS } from '../lib/defaults.js';
+import { namedServers, pickServer, fetchWithFallback } from '../lib/server-client.js';
 import { randomQuote, formatQuote, listCategories, quotesIn } from '../lib/quotes.js';
 import {
   loadProjectMemory, saveProjectMemory, addFact, recordFile, recordError,
   recordScreenshot, recordTurn, extractFromUserMessage, buildMemoryBlock, formatMemory,
 } from '../lib/memory.js';
 import { readClipboardImage, isNewClipboardImage, buildImageMessageContent, stripImagesFromMessages, enqueueScreenshot, isClipboardSupported, captureFullScreenImage, isScreenshotSupported, MAX_PENDING_SCREENSHOTS, loadImageFile, discardCapture, recycleCaptures } from '../lib/clipboard.js';
-import { loadChatHistory, saveChatHistory, clearChatHistory, sanitizeHistory } from '../lib/chat-history.js';
+import { loadChatHistory, saveChatHistory, clearChatHistory, sanitizeHistory, repairToolTranscript } from '../lib/chat-history.js';
 import { runLocalTool } from '../lib/local-tools.js';
 
 const execAsync = promisify(exec);
 
 // Env var mile to wahi jeetta hai, warna package ke baked default servers chalte hain.
-// Pehla server primary hai; wo jawab na de to standby apne aap try hota hai.
-const SERVERS = serverUrls(process.env, DEFAULT_SERVER_URLS);
-let SERVER = SERVERS[0] || 'http://localhost:3000';
+// Pehla server primary hai (Azure); /server se badal sakte ho, aur current
+// server jawab na de to doosra apne aap try hota hai.
+const SERVERS = namedServers(process.env, DEFAULT_SERVERS);
+if (!SERVERS.length) SERVERS.push({ name: 'local', label: 'Local', url: 'http://localhost:3000' });
+let SERVER = SERVERS[0].url;
+const SESSION_FILE = path.join(os.homedir(), '.dhanda', 'session.json');
 
-// Jo server jawab de, use yaad rakho — agli requests wahi se shuru hongi.
-async function serverFetch(path, options) {
-  const ordered = [SERVER, ...SERVERS.filter(s => s !== SERVER)];
-  const { res, server } = await fetchWithFallback(ordered, path, options);
+function serverName(url) {
+  return SERVERS.find(s => s.url === url)?.label || url;
+}
+
+// Server choice session file me yaad rakho taaki agli baar wahi se shuru ho.
+// Purani session file me server field na ho to bhi crash nahi — token bacha
+// rehta hai, bas default server se shuruaat hoti hai.
+function rememberServer() {
+  const s = loadSession();
+  if (s && s.token) saveSession({ ...s, server: SERVER });
+}
+
+// Jo server jawab de, use current bana lo — agli requests wahi se shuru
+// hongi. Har server ko ek request me zyada se zyada ek baar try karte
+// hain, isliye ping-pong nahi hota. timeoutMs har attempt ki alag ghadi
+// hai (Render cold start ~50s le sakta hai).
+async function serverFetch(path, options = {}, timeoutMs = 65_000) {
+  const ordered = [SERVER, ...SERVERS.map(s => s.url).filter(u => u !== SERVER)];
+  const { res, server } = await fetchWithFallback(ordered, path, { ...options, timeoutMs });
   if (server !== SERVER) {
-    console.log(`(primary server jawab nahi de raha — backup server use ho raha hai: ${server})`);
+    console.log(`(${serverName(SERVER)} server jawab nahi de raha — ${serverName(server)} server par switch ho gaya)`);
     SERVER = server;
+    rememberServer();
   }
   return res;
 }
-const SESSION_FILE = path.join(os.homedir(), '.dhanda', 'session.json');
 
 const args = process.argv.slice(2);
 const REVIEW_WRITES = args.includes('--review-writes');
@@ -52,6 +70,7 @@ function argVal(flag) {
 const QUICK_COMMANDS = [
   ['/model', 'Model chuno'],
   ['/provider', 'Provider chuno'],
+  ['/server', 'Server badlo (Azure/Render)'],
   ['/image', 'Image file attach karo'],
   ['/ss', 'Screenshot attach karo'],
   ['/retry', 'Last failed message dobara bhejo'],
@@ -60,7 +79,7 @@ const QUICK_COMMANDS = [
   ['/exit', 'Dhanda band karo'],
 ];
 const SLASH_COMMANDS = [...QUICK_COMMANDS.map(([command]) => command),
-  '/models', '/provider', '/autoswitch', '/read', '/remember', '/memory', '/skipshot',
+  '/models', '/provider', '/server', '/autoswitch', '/read', '/remember', '/memory', '/skipshot',
   '/quotes', '/whoami', '/logout', '/delete', '/quit', '/quote'].sort();
 
 const HELP_TEXT = `dhanda — personal terminal coding agent
@@ -80,6 +99,7 @@ Chat me shortcuts:
   /provider <name>       sirf us provider ke models me rotate karo (model auto ho jata hai)
   /provider list         configure hue providers + current filter dekho
   /provider auto         filter hatao, sab providers par wapas auto rotation
+  /server [name|number]  server dekho/badlo (azure ya render) — ek server jawab na de to CLI khud doosre par chala jata hai, chat aur login dono bache rehte hain
   /read <file>           file padho aur usko agle jawab ke liye AI ko do
   /memory                is project ke baare me kya yaad hai, dikhao
   /remember <fact>       ek fact hamesha ke liye yaad rakho (jaise: /remember mushroom chamber me DHT22 D2 par hai)
@@ -147,8 +167,7 @@ async function serverLogout() {
     await serverFetch('/logout', {
       method: 'POST',
       headers: { Authorization: `Bearer ${s.token}` },
-      signal: AbortSignal.timeout(5000),
-    });
+    }, 5_000);
   } catch { /* server unreachable — local logout phir bhi hoga */ }
 }
 
@@ -352,7 +371,7 @@ function sessionKicked() {
 async function callServer(msgs, route) {
   // Provider filter sirf auto mode me bhejo — specific model ki choice par
   // filter ignore hota hai, warna specific silently switch ho jayega.
-  const body = { messages: [buildSystemMessage(), ...msgs], tools, model: MODEL };
+  const body = { messages: [buildSystemMessage(), ...repairToolTranscript(msgs)], tools, model: MODEL };
   if (MODEL === 'auto' && PROVIDER) body.provider = PROVIDER;
   if (MODEL !== 'auto' && modelProvider) body.modelProvider = modelProvider;
   if (route) {
@@ -370,8 +389,7 @@ async function callServer(msgs, route) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TOKEN}` },
     body: bodyText,
-    signal: AbortSignal.timeout(120_000),
-  });
+  }, 120_000);
   const data = await res.json();
   if (!res.ok) {
     const e = new Error(data.error || `Server HTTP ${res.status}`);
@@ -391,7 +409,6 @@ async function callServer(msgs, route) {
 async function fetchModels() {
   const res = await serverFetch('/models', {
     headers: { Authorization: `Bearer ${TOKEN}` },
-    signal: AbortSignal.timeout(15_000),
   });
   const data = await res.json();
   if (!res.ok) {
@@ -433,8 +450,8 @@ function useAutoModel() {
   console.log(PROVIDER ? 'Model Auto · ' + PROVIDER : 'Model Auto · sab configured providers');
 }
 
-async function chooseWithArrows(labels, current = 0) {
-  const prompt = () => `Choose [${current}. ${labels[current]}] > `;
+async function chooseWithArrows(labels, current = 0, displayOffset = 0) {
+  const prompt = () => `Choose [${current + displayOffset}. ${labels[current]}] > `;
   console.log('↑/↓ ya number · Enter select · Esc cancel');
   const answer = await askTerminal(prompt(), step => {
     current = (current + step + labels.length) % labels.length;
@@ -443,7 +460,7 @@ async function chooseWithArrows(labels, current = 0) {
   });
   if (answer === null) return null;
   const value = answer.trim();
-  const index = value === '' ? current : /^\d+$/.test(value) ? Number(value) : -1;
+  const index = value === '' ? current : /^\d+$/.test(value) ? Number(value) - displayOffset : -1;
   if (index < 0 || index >= labels.length) {
     console.log('List se valid number chuno.');
     return null;
@@ -516,6 +533,55 @@ async function selectProvider(arg) {
   useAutoModel();
 }
 
+// /server — current server dikhao aur badlo. Chat aur login dono bache
+// rehte hain kyunki dono server ek hi database padhte hain. Switch ke
+// baad /me se check karte hain; 401 aaye to chat saaf kiye bina dobara
+// login maangte hain, crash nahi hota.
+async function selectServer(arg) {
+  let picked = pickServer(arg, SERVERS);
+  if (arg && !picked) {
+    console.log(`Server "${arg}" nahi mila. /server se list dekho.`);
+    return;
+  }
+  if (!picked) {
+    console.log('Current server · ' + serverName(SERVER));
+    SERVERS.forEach((s, i) => console.log(`  ${i + 1}. ${s.label} (${s.name})${s.url === SERVER ? ' — current' : ''}`));
+    if (!canPrompt()) {
+      console.log('Choose with /server <name> or /server <number>.');
+      return;
+    }
+    const index = await chooseWithArrows(SERVERS.map(s => s.label), Math.max(0, SERVERS.findIndex(s => s.url === SERVER)), 1);
+    if (index === null) return;
+    picked = SERVERS[index];
+  }
+  if (picked.url === SERVER) {
+    console.log(`Pehle se ${picked.label} server par ho.`);
+    return;
+  }
+  SERVER = picked.url;
+  rememberServer();
+  cachedModels = null;
+  console.log(`Server badal gaya: ${picked.label}. Check kar raha hoon…`);
+  try {
+    const me = await serverFetch('/me', { headers: { Authorization: `Bearer ${TOKEN}` } });
+    if (me.ok && SERVER === picked.url) {
+      console.log(`${picked.label} server chal raha hai, login bhi wahi hai. Chat wahi se aage badhegi.`);
+    } else if (me.ok) {
+      console.log(`${picked.label} jawab nahi de raha tha, isliye ${serverName(SERVER)} par hi reh gaye. Chat aur login dono salamat hain.`);
+    } else if (me.status === 401) {
+      console.log('Is server par session nahi chala — dobara login karo, chat saved hai.');
+      clearSession();
+      TOKEN = null;
+      state = 'id';
+      rl.setPrompt('ID: ');
+    } else {
+      console.log(`${picked.label} server ne HTTP ${me.status} diya — agla message khud doosre server par try hoga agar ye jawab na de.`);
+    }
+  } catch (e) {
+    console.log(`${picked.label} server abhi jawab nahi de raha (${e.message}) — agla message khud doosre server par chala jayega.`);
+  }
+}
+
 async function attachImage(arg) {
   let file;
   let prompt = '';
@@ -554,6 +620,7 @@ async function processChatLine(line, showPrompt = true) {
     if (cmd === '/logout') { exiting = true; await serverLogout(); clearSession(); console.log('Logout ho gaya.'); rl.close(); return; }
     if (cmd === '/whoami') {
       console.log(`User: ${USER_ID}`);
+      console.log(`Server: ${serverName(SERVER)} (/server se badlo)`);
       console.log(`Provider filter: ${PROVIDER || 'koi nahi (sab providers)'}`);
       console.log(`Model: ${modelProvider ? modelProvider + '/' : ''}${MODEL}`);
     }
@@ -657,6 +724,7 @@ async function processChatLine(line, showPrompt = true) {
       }
     }
     else if (cmd === '/provider') { await selectProvider(arg); }
+    else if (cmd === '/server') { await selectServer(arg); }
     else if (cmd === '/model') { await selectModel(arg); }
     else if (cmd === '/delete') {
       const sessionDir = path.dirname(SESSION_FILE);
@@ -831,7 +899,6 @@ async function doLogin(id, pw) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, password: pw }),
-      signal: AbortSignal.timeout(15_000),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -870,12 +937,13 @@ async function handleLine(line) {
 async function startup() {
   const session = loadSession();
   let authed = false;
-  if (session && SERVERS.includes(session.server) && session.token) {
-    SERVER = session.server;
+  if (session && session.token) {
+    // Purani session file me server na ho, ya wo server ab list me na ho,
+    // to default server se shuru karo — token dono server par chalta hai.
+    if (SERVERS.some(s => s.url === session.server)) SERVER = session.server;
     try {
       const me = await serverFetch('/me', {
         headers: { Authorization: 'Bearer ' + session.token },
-        signal: AbortSignal.timeout(15_000),
       });
       if (me.ok) {
         TOKEN = session.token;

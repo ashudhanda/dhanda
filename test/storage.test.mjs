@@ -9,7 +9,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createStorage } from '../lib/storage.js';
 import { hashPassword, verifyPassword, createSession, validateSession, deleteSessionsForUser } from '../lib/auth.js';
-import { serverUrls, fetchWithFallback } from '../lib/server-client.js';
+import { serverUrls, namedServers, pickServer, shouldFailover, fetchWithFallback } from '../lib/server-client.js';
+import { DEFAULT_SERVERS } from '../lib/defaults.js';
+import { repairToolTranscript, sanitizeHistory } from '../lib/chat-history.js';
 
 const tempDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dhanda-storage-'));
 
@@ -117,4 +119,107 @@ test('fetchWithFallback: 5xx par fallback, 401 par nahi', async () => {
 test('fetchWithFallback: sab fail hon to error throw hota hai', async () => {
   const stub = async () => { throw new Error('down'); };
   await assert.rejects(fetchWithFallback(['https://a.example', 'https://b.example'], '/me', {}, stub), /down/);
+});
+
+test('defaults: Azure primary, Render standby, dono naam ke saath', () => {
+  assert.deepEqual(DEFAULT_SERVERS.map(s => s.name), ['azure', 'render']);
+  assert.ok(DEFAULT_SERVERS[1].url.includes('onrender.com'));
+});
+
+test('namedServers/pickServer: naam, number aur env override', () => {
+  const servers = namedServers({}, DEFAULT_SERVERS);
+  assert.equal(pickServer('render', servers).label, 'Render');
+  assert.equal(pickServer('1', servers).name, 'azure');
+  assert.equal(pickServer('2', servers).name, 'render');
+  assert.equal(pickServer('nope', servers), null);
+  assert.equal(pickServer('3', servers), null);
+  const custom = namedServers({ DHANDA_SERVER_URL: 'https://x.example/' }, DEFAULT_SERVERS);
+  assert.deepEqual(custom.map(s => s.name), ['server1']);
+  const known = namedServers({ DHANDA_SERVER_URLS: DEFAULT_SERVERS[1].url }, DEFAULT_SERVERS);
+  assert.equal(known[0].name, 'render');
+});
+
+test('shouldFailover: sirf 5xx, 4xx/429 par nahi', () => {
+  assert.equal(shouldFailover(500), true);
+  assert.equal(shouldFailover(503), true);
+  for (const s of [200, 400, 401, 403, 404, 429]) assert.equal(shouldFailover(s), false);
+});
+
+test('fetchWithFallback: 429 par doosra server try nahi hota', async () => {
+  let calls = 0;
+  const stub = async () => { calls++; return { status: 429, ok: false }; };
+  const { res } = await fetchWithFallback(['https://a.example', 'https://b.example'], '/chat', {}, stub);
+  assert.equal(res.status, 429);
+  assert.equal(calls, 1);
+});
+
+test('fetchWithFallback: har attempt ki alag timeout ghadi', async () => {
+  const signals = [];
+  const stub = async (url, options) => {
+    signals.push(options.signal);
+    if (url.startsWith('https://a')) throw new Error('timeout');
+    return { status: 200, ok: true };
+  };
+  const { server } = await fetchWithFallback(
+    ['https://a.example', 'https://b.example'], '/me', { timeoutMs: 60_000 }, stub);
+  assert.equal(server, 'https://b.example');
+  assert.equal(signals.length, 2);
+  assert.notEqual(signals[0], signals[1]);
+  assert.equal(signals[1].aborted, false);
+});
+
+test('repairToolTranscript: orphan tool_call chat ko atakata nahi', () => {
+  const poisoned = [
+    { role: 'user', content: 'file banao' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'write_file' } }] },
+    { role: 'user', content: 'aur batao' },
+  ];
+  assert.deepEqual(repairToolTranscript(poisoned), [poisoned[0], poisoned[2]]);
+  const withText = repairToolTranscript([
+    { role: 'assistant', content: 'likh raha hoon', tool_calls: [{ id: 'c1', function: { name: 'write_file' } }] },
+  ]);
+  assert.deepEqual(withText, [{ role: 'assistant', content: 'likh raha hoon' }]);
+  const complete = [
+    { role: 'assistant', content: '', tool_calls: [{ id: 'c1', function: { name: 'read_file' } }] },
+    { role: 'tool', tool_call_id: 'c1', content: 'ok' },
+    { role: 'tool', tool_call_id: 'stray', content: 'bina maange' },
+  ];
+  assert.deepEqual(repairToolTranscript(complete), [complete[0], complete[1]]);
+  const saved = sanitizeHistory([
+    { role: 'user', content: 'hi' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'c9', function: { name: 'read_file' } }] },
+  ]);
+  assert.deepEqual(saved, [{ role: 'user', content: 'hi' }]);
+});
+
+test('health route: GET aur HEAD / dono 200, protected route bina token 401', { timeout: 10_000 }, async (t) => {
+  const { spawn } = await import('node:child_process');
+  const dir = tempDir();
+  const env = {
+    ...process.env, PORT: '0',
+    DHANDA_USERS_FILE: path.join(dir, 'users.json'),
+    DHANDA_SESSIONS_FILE: path.join(dir, 'sessions.json'),
+    DHANDA_ACCESS_FILE: path.join(dir, 'user-access.json'),
+  };
+  delete env.TURSO_DATABASE_URL;
+  delete env.TURSO_AUTH_TOKEN;
+  const server = spawn(process.execPath, [path.join(import.meta.dirname, '..', 'server.js')], { cwd: dir, env });
+  t.after(() => { server.kill(); fs.rmSync(dir, { recursive: true, force: true }); });
+  let out = '';
+  server.stdout.on('data', d => { out += d; });
+  let port;
+  for (let i = 0; i < 100 && !port; i++) {
+    port = Number(out.match(/port (\d+)/)?.[1]);
+    if (!port) await new Promise(r => setTimeout(r, 20));
+  }
+  assert.ok(port, out);
+  const base = `http://127.0.0.1:${port}`;
+  const get = await fetch(base + '/');
+  assert.equal(get.status, 200);
+  assert.equal((await get.json()).ok, true);
+  const head = await fetch(base + '/', { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(await head.text(), '');
+  const me = await fetch(base + '/me');
+  assert.equal(me.status, 401);
 });

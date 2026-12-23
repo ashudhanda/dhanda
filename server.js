@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { buildProviders, listModels, getMetaModels, chat, messageHasImage } from './lib/providers.js';
 import { createSession, validateSession, deleteSessionsForUser, deleteSession, verifyPassword, hashPassword } from './lib/auth.js';
 import { createStorage } from './lib/storage.js';
+import { repairToolTranscript } from './lib/chat-history.js';
 
 const PORT = process.env.PORT || 3000;
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
@@ -136,7 +137,13 @@ const server = http.createServer(async (req, res) => {
   try {
     const ip = req.socket.remoteAddress || 'unknown';
 
-    if (req.method === 'GET' && req.url === '/') {
+    // Public health check. UptimeRobot HEAD bhejta hai — wo bhi 200 mile,
+    // warna monitor bina wajah "down" dikhata hai. HEAD par body nahi jati.
+    if ((req.method === 'GET' || req.method === 'HEAD') && req.url === '/') {
+      if (req.method === 'HEAD') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end();
+      }
       return send(res, 200, { ok: true, service: 'dhanda-backend', version });
     }
 
@@ -223,7 +230,9 @@ const server = http.createServer(async (req, res) => {
       if (!selectedProvider || selectedProvider === 'meta') {
         allowed.metaModels = await getMetaModels(providers, allowed, { requestedModel: isAuto ? null : model });
       }
-      const out = await chat(providers, model || 'auto', messages, tools, provider && isAuto ? provider : null, allowed, modelProvider);
+      // Orphan tool_calls (jawab kho gaya ho) provider ko mat bhejo —
+      // warna wo har request reject karta hai aur chat atak jati hai.
+      const out = await chat(providers, model || 'auto', repairToolTranscript(messages), tools, provider && isAuto ? provider : null, allowed, modelProvider);
       console.log(`served: ${userId} -> ${out.provider}/${out.model}${hasImage ? ` (${imageCount} image${imageCount > 1 ? 's' : ''})` : ''}`);
       if (/^[\w./:+-]{1,160}$/.test(out.provider) && /^[\w./:+-]{1,160}$/.test(out.model)) {
         res.setHeader('X-Dhanda-Provider', out.provider);
