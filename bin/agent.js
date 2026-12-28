@@ -102,7 +102,7 @@ Chat me shortcuts:
   /server [name|number]  server dekho/badlo (azure ya render) — ek server jawab na de to CLI khud doosre par chala jata hai, chat aur login dono bache rehte hain
   /read <file>           file padho aur usko agle jawab ke liye AI ko do
   /memory                is project ke baare me kya yaad hai, dikhao
-  /remember <fact>       ek fact hamesha ke liye yaad rakho (jaise: /remember mushroom chamber me DHT22 D2 par hai)
+  /remember <fact>       ek fact hamesha ke liye yaad rakho (jaise: /remember project ka database port 5432 hai)
   /ss [message]          pura screen ka screenshot lo aur attach karo (message likho to screenshot ke saath turant bhej do, bina message ke agle message me attach hoga)
   /image "path" [text]    PNG, JPG ya WebP attach karo
   /retry                 last failed message aur attachments dobara bhejo
@@ -648,7 +648,7 @@ async function processChatLine(line, showPrompt = true) {
     }
     else if (cmd === '/memory') { console.log(formatMemory(projectMemory)); }
     else if (cmd === '/remember') {
-      if (!arg) { console.log('Usage: /remember <fact>  (jaise: /remember mushroom chamber me DHT22 D2 par hai)'); }
+      if (!arg) { console.log('Usage: /remember <fact>  (jaise: /remember project ka database port 5432 hai)'); }
       else {
         projectMemory = addFact(projectMemory, arg);
         saveMemory();
