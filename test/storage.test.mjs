@@ -26,34 +26,34 @@ function fileEnv(dir) {
 async function exerciseStorage(storage) {
   await storage.init();
   assert.deepEqual(await storage.loadUsers(), {});
-  await storage.saveUsers({ ashu: hashPassword('secret1'), abhishek: hashPassword('secret2') });
+  await storage.saveUsers({ admin: hashPassword('secret1'), user1: hashPassword('secret2') });
   const users = await storage.loadUsers();
-  assert.deepEqual(Object.keys(users).sort(), ['abhishek', 'ashu']);
-  assert.equal(verifyPassword('secret1', users.ashu), true);
-  assert.equal(verifyPassword('wrong', users.ashu), false);
+  assert.deepEqual(Object.keys(users).sort(), ['admin', 'user1']);
+  assert.equal(verifyPassword('secret1', users.admin), true);
+  assert.equal(verifyPassword('wrong', users.admin), false);
 
   const sessions = {};
-  const token = createSession(sessions, 'ashu');
-  sessions.expired = { userId: 'ashu', expiresAt: Date.now() - 1000 };
+  const token = createSession(sessions, 'admin');
+  sessions.expired = { userId: 'admin', expiresAt: Date.now() - 1000 };
   await storage.saveSessions(sessions);
   const loaded = await storage.loadSessions();
-  assert.equal(validateSession(loaded, token), 'ashu');
+  assert.equal(validateSession(loaded, token), 'admin');
   assert.equal(loaded.expired, undefined); // expired session prune hota hai
-  assert.equal(deleteSessionsForUser(loaded, 'ashu'), 1);
+  assert.equal(deleteSessionsForUser(loaded, 'admin'), 1);
   await storage.saveSessions(loaded);
   assert.deepEqual(await storage.loadSessions(), {});
 
-  await storage.saveAccess({ abhishek: ['groq', 'meta'] });
-  assert.deepEqual(await storage.loadAccess(), { abhishek: ['groq', 'meta'] });
+  await storage.saveAccess({ user1: ['groq', 'meta'] });
+  assert.deepEqual(await storage.loadAccess(), { user1: ['groq', 'meta'] });
   await storage.saveAccess({});
   assert.deepEqual(await storage.loadAccess(), {});
 
   // withLock ke andar read/modify/write serialize hota hai.
   await storage.withLock(async () => {
     const current = await storage.loadUsers();
-    await storage.saveUsers({ ...current, adarsh: hashPassword('secret3') });
+    await storage.saveUsers({ ...current, user2: hashPassword('secret3') });
   });
-  assert.deepEqual(Object.keys(await storage.loadUsers()).sort(), ['abhishek', 'adarsh', 'ashu']);
+  assert.deepEqual(Object.keys(await storage.loadUsers()).sort(), ['admin', 'user1', 'user2']);
 }
 
 test('file storage: users/sessions/access round-trip', async () => {
@@ -73,13 +73,13 @@ test('turso storage: wahi round-trip local libSQL database par', async () => {
 test('turso migration: khaali database me purani users.json import hoti hai', async () => {
   const dir = tempDir();
   const env = fileEnv(dir);
-  fs.writeFileSync(env.DHANDA_USERS_FILE, JSON.stringify({ ashu: hashPassword('purana') }));
-  fs.writeFileSync(env.DHANDA_ACCESS_FILE, JSON.stringify({ ashu: ['meta'] }));
+  fs.writeFileSync(env.DHANDA_USERS_FILE, JSON.stringify({ admin: hashPassword('purana') }));
+  fs.writeFileSync(env.DHANDA_ACCESS_FILE, JSON.stringify({ admin: ['meta'] }));
   const storage = createStorage({ ...env, TURSO_DATABASE_URL: 'file:' + path.join(dir, 'mig.db') });
   await storage.init();
   const users = await storage.loadUsers();
-  assert.equal(verifyPassword('purana', users.ashu), true);
-  assert.deepEqual(await storage.loadAccess(), { ashu: ['meta'] });
+  assert.equal(verifyPassword('purana', users.admin), true);
+  assert.deepEqual(await storage.loadAccess(), { admin: ['meta'] });
 });
 
 test('serverUrls: list env jeetta hai, phir single, phir defaults', () => {
