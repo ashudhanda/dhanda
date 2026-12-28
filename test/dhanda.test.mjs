@@ -71,7 +71,7 @@ test('memory: "hi" task nahi banta, "fix ..." task banta hai', () => {
   const empty = createEmptyMemory('/tmp/proj-task');
   assert.equal(updateTaskFromMessage(empty, 'hi').task, '');
   assert.equal(updateTaskFromMessage(empty, 'fix the login bug').task, 'fix the login bug');
-  assert.equal(updateTaskFromMessage(empty, 'working on mushroom chamber dashboard').task, 'mushroom chamber dashboard');
+  assert.equal(updateTaskFromMessage(empty, 'working on sensor dashboard').task, 'sensor dashboard');
 });
 
 test('memory: "remember that ..." se fact, "TODO: ..." se todo', () => {
@@ -224,8 +224,8 @@ function stubFetchAuth() {
 const perUserEnv = {
   GEMINI_KEYS: 'gemini-shared-key',
   GEMINI_KEYS_ADMIN: 'gemini-admin-key',
-  GEMINI_KEYS_ABHISHEK: 'gemini-abhishek-key',
-  GEMINI_KEYS_ADARSH: 'gemini-adarsh-key-1,gemini-adarsh-key-2',
+  GEMINI_KEYS_USER1: 'gemini-user1-key',
+  GEMINI_KEYS_USER2: 'gemini-user2-key-1,gemini-user2-key-2',
   GEMINI_MODELS: 'gemini-3.8-flash',
 };
 
@@ -235,10 +235,10 @@ test('per-user keys: buildProviders apni key parse karta hai, ADMIN alag rehta h
   assert.ok(gemini, 'gemini provider hona chahiye');
   assert.deepEqual(gemini.keys, ['gemini-shared-key']);
   assert.deepEqual(gemini.adminKeys, ['gemini-admin-key']);
-  assert.deepEqual(gemini.perUserKeys.ABHISHEK, ['gemini-abhishek-key']);
-  assert.deepEqual(gemini.perUserKeys.ADARSH, ['gemini-adarsh-key-1', 'gemini-adarsh-key-2']);
+  assert.deepEqual(gemini.perUserKeys.USER1, ['gemini-user1-key']);
+  assert.deepEqual(gemini.perUserKeys.USER2, ['gemini-user2-key-1', 'gemini-user2-key-2']);
   assert.equal(gemini.perUserKeys.ADMIN, undefined, 'ADMIN pool per-user map me nahi aana chahiye');
-  assert.equal(normalizeUserId('abhishek'), 'ABHISHEK');
+  assert.equal(normalizeUserId('user1'), 'USER1');
   assert.equal(normalizeUserId('Ashu-1'), 'ASHU_1');
 });
 
@@ -246,10 +246,10 @@ test('per-user keys: apni key ho to SIRF wahi use hoti hai, shared kabhi nahi', 
   const { calls, restore } = stubFetchAuth();
   try {
     const providers = buildProviders(perUserEnv);
-    const out = await chat(providers, 'gemini-3.8-flash', [{ role: 'user', content: 'hello' }], [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'abhishek' });
+    const out = await chat(providers, 'gemini-3.8-flash', [{ role: 'user', content: 'hello' }], [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'user1' });
     assert.equal(out.provider, 'gemini');
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].auth, 'Bearer gemini-abhishek-key');
+    assert.equal(calls[0].auth, 'Bearer gemini-user1-key');
   } finally { restore(); }
 });
 
@@ -257,9 +257,9 @@ test('per-user keys: dusre person ki key kabhi use nahi hoti', async () => {
   const { calls, restore } = stubFetchAuth();
   try {
     const providers = buildProviders(perUserEnv);
-    await chat(providers, 'gemini-3.8-flash', [{ role: 'user', content: 'hello' }], [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'adarsh' });
-    assert.equal(calls[0].auth, 'Bearer gemini-adarsh-key-1');
-    assert.doesNotMatch(calls[0].auth, /abhishek|shared|admin/);
+    await chat(providers, 'gemini-3.8-flash', [{ role: 'user', content: 'hello' }], [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'user2' });
+    assert.equal(calls[0].auth, 'Bearer gemini-user2-key-1');
+    assert.doesNotMatch(calls[0].auth, /user1|shared|admin/);
   } finally { restore(); }
 });
 
@@ -267,7 +267,7 @@ test('per-user keys: apni key na ho to shared pool use hota hai, admin key nahi'
   const { calls, restore } = stubFetchAuth();
   try {
     const providers = buildProviders(perUserEnv);
-    await chat(providers, 'gemini-3.8-flash', [{ role: 'user', content: 'hello' }], [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'ashish' });
+    await chat(providers, 'gemini-3.8-flash', [{ role: 'user', content: 'hello' }], [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'user3' });
     assert.equal(calls[0].auth, 'Bearer gemini-shared-key');
   } finally { restore(); }
 });
@@ -275,18 +275,18 @@ test('per-user keys: apni key na ho to shared pool use hota hai, admin key nahi'
 test('per-user keys: admin ko admin+shared milta hai, apni key ho to sirf wahi', async () => {
   const providers = buildProviders(perUserEnv);
   const gemini = providers.find(p => p.id === 'gemini');
-  assert.deepEqual(keysFor(gemini, 'ashish', true).keys, ['gemini-admin-key', 'gemini-shared-key']);
-  assert.deepEqual(keysFor(gemini, 'abhishek', true).keys, ['gemini-abhishek-key']);
-  assert.deepEqual(keysFor(gemini, 'ashish', false).keys, ['gemini-shared-key']);
+  assert.deepEqual(keysFor(gemini, 'user3', true).keys, ['gemini-admin-key', 'gemini-shared-key']);
+  assert.deepEqual(keysFor(gemini, 'user1', true).keys, ['gemini-user1-key']);
+  assert.deepEqual(keysFor(gemini, 'user3', false).keys, ['gemini-shared-key']);
 });
 
 test('per-user keys: shared key bilkul na ho, sirf apni key ho, tab bhi provider chalta hai', async () => {
   const { calls, restore } = stubFetchAuth();
   try {
-    const providers = buildProviders({ GEMINI_KEYS_ABHISHEK: 'gemini-abhishek-key', GEMINI_MODELS: 'gemini-3.8-flash' });
+    const providers = buildProviders({ GEMINI_KEYS_USER1: 'gemini-user1-key', GEMINI_MODELS: 'gemini-3.8-flash' });
     assert.ok(providers.find(p => p.id === 'gemini'), 'sirf apni key par provider gayab nahi hona chahiye');
-    await chat(providers, 'gemini-3.8-flash', [{ role: 'user', content: 'hello' }], [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'abhishek' });
-    assert.equal(calls[0].auth, 'Bearer gemini-abhishek-key');
+    await chat(providers, 'gemini-3.8-flash', [{ role: 'user', content: 'hello' }], [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'user1' });
+    assert.equal(calls[0].auth, 'Bearer gemini-user1-key');
   } finally { restore(); }
 });
 
@@ -295,9 +295,9 @@ test('per-user keys: vision (screenshot) bhi apni key se jata hai', async () => 
   try {
     const providers = buildProviders(perUserEnv);
     const imageMsg = [{ role: 'user', content: buildImageMessageContent('ye kya hai?', { dataUrl: 'data:image/jpeg;base64,xxx' }) }];
-    const out = await chat(providers, 'auto', imageMsg, [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'abhishek' });
+    const out = await chat(providers, 'auto', imageMsg, [], null, { allowedIds: ['gemini'], isAdmin: false, userId: 'user1' });
     assert.equal(out.provider, 'gemini');
-    assert.equal(calls[0].auth, 'Bearer gemini-abhishek-key');
+    assert.equal(calls[0].auth, 'Bearer gemini-user1-key');
   } finally { restore(); }
 });
 
@@ -389,7 +389,7 @@ test('chat history: save/load round-trip — puri chat wapas milti hai', () => {
   const cwd = tempCwd();
   const messages = [
     { role: 'system', content: 'sys' },
-    { role: 'user', content: 'mushroom chamber ka code samjhao' },
+    { role: 'user', content: 'sensor project ka code samjhao' },
     { role: 'assistant', content: 'UNO sensors padhta hai, ESP cloud bhejta hai' },
     { role: 'user', content: 'buzzer kab bajta hai?' },
     { role: 'assistant', content: 'gas 500 se upar ho to' },
@@ -398,7 +398,7 @@ test('chat history: save/load round-trip — puri chat wapas milti hai', () => {
   assert.equal(fs.existsSync(chatHistoryFilePath(cwd, home)), true);
   const loaded = loadChatHistory(cwd, home);
   assert.equal(loaded.length, 4, 'system message save nahi hota, baaki sab rehta hai');
-  assert.equal(loaded[0].content, 'mushroom chamber ka code samjhao');
+  assert.equal(loaded[0].content, 'sensor project ka code samjhao');
   assert.equal(loaded[3].content, 'gas 500 se upar ho to');
 });
 
