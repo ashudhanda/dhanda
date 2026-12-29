@@ -8,7 +8,7 @@ import { buildProviders, listModels, getMetaModels, chat, messageHasImage } from
 import { createSession, validateSession, deleteSessionsForUser, deleteSession, verifyPassword, hashPassword } from './lib/auth.js';
 import { createStorage } from './lib/storage.js';
 import { repairToolTranscript } from './lib/chat-history.js';
-import { loadPrices, buildEvent, estimateUsage, aggregateUsage, renderUsageHtml, extractPrompt } from './lib/usage.js';
+import { loadPrices, buildEvent, estimateUsage, aggregateUsage, renderUsageHtml, extractPrompt, extractImages } from './lib/usage.js';
 
 const PORT = process.env.PORT || 3000;
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
@@ -100,7 +100,9 @@ const modelPrices = loadPrices();
 function recordUsageBackground(event) {
   if (!USAGE_TRACKING) return;
   setImmediate(() => {
-    storage.recordUsage(event).catch((e) => console.log('usage record fail:', e.message));
+    storage.recordUsage(event)
+      .then(() => storage.recordImages?.(event))
+      .catch((e) => console.log('usage record fail:', e.message));
   });
 }
 
@@ -221,7 +223,8 @@ const server = http.createServer(async (req, res) => {
 
     // Admin usage report — browser me khulta hai, admin id/password (Basic auth).
     // Sirf ADMIN_USER ke liye; admin configure na ho to ye route hai hi nahi.
-    if (req.method === 'GET' && (req.url === '/admin/usage' || req.url.startsWith('/admin/usage?'))) {
+    if (req.method === 'GET' && (req.url === '/admin/usage' || req.url.startsWith('/admin/usage?')
+      || req.url.startsWith('/admin/user?'))) {
       if (!ADMIN_USER) return send(res, 404, { error: 'not found' });
       if (adminBlocked(ip)) return send(res, 429, { error: 'Too many failed attempts — wait a minute and try again' });
       const basic = (req.headers.authorization || '').match(/^Basic (.+)$/);
@@ -252,6 +255,13 @@ const server = http.createServer(async (req, res) => {
         all: [0, 'All time'],
       };
       const [since, label] = ranges[range] || ranges['30d'];
+      // Ek user ki detail: uske prompts + screenshots (dashboard ka Details button).
+      if (req.url.startsWith('/admin/user?')) {
+        const wanted = params.get('user') || '';
+        if (!wanted) return send(res, 400, { error: 'user chahiye' });
+        const detail = await storage.loadUserDetail(wanted, since);
+        return send(res, 200, { user: wanted, range: label, ...detail });
+      }
       const report = aggregateUsage(await storage.loadUsage(since));
       if (params.get('format') === 'json') return send(res, 200, { range: label, ...report });
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -317,6 +327,7 @@ const server = http.createServer(async (req, res) => {
           userId, provider: selectedProvider || '', model: model || 'auto',
           usage: null, prices: modelPrices, latencyMs: Date.now() - startedAt,
           imageCount, ok: false, prompt: PROMPT_LOG ? extractPrompt(messages) : '',
+          images: PROMPT_LOG ? extractImages(messages) : [],
         }));
         throw e;
       }
@@ -334,6 +345,7 @@ const server = http.createServer(async (req, res) => {
         prices: modelPrices, latencyMs: Date.now() - startedAt,
         imageCount, ok: true, retries: out.retries || 0,
         prompt: PROMPT_LOG ? extractPrompt(messages) : '',
+        images: PROMPT_LOG ? extractImages(messages) : [],
       }));
       return sent;
     }
