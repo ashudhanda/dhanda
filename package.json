@@ -11,7 +11,8 @@
     "lib/local-tools.js",
     "lib/memory.js",
     "lib/quotes.js",
-    "lib/server-client.js"
+    "lib/server-client.js",
+    "lib/visual-memory.js"
   ],
   "engines": {
     "node": ">=18"
@@ -19,10 +20,10 @@
   "name": "dhanda",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/dhanda.test.mjs test/regressions.test.mjs test/storage.test.mjs test/usage.test.mjs"
+    "test": "node --test test/dhanda.test.mjs test/regressions.test.mjs test/storage.test.mjs test/usage.test.mjs test/skill.test.mjs"
   },
   "type": "module",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "dependencies": {
     "@libsql/client": "^0.18.0"
   }

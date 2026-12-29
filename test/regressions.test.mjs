@@ -96,7 +96,7 @@ globalThis.fetch = async (url, options) => {
       imageCount: Array.isArray(content) ? content.filter(part => part.type === 'image_url').length : 0,
       hasAnyImage: messages.some(message => Array.isArray(message.content) && message.content.some(part => part.type === 'image_url')),
       remembered: messages[0].content.includes('test-fact-2718'),
-      react: messages[0].content.includes('JSX, CSS, HTML and plain JavaScript'),
+      react: messages[0].content.includes('React coding assistant'),
     }));
     if (text === 'first prompt') await new Promise(resolve => setTimeout(resolve, 35));
     if (text === 'first screenshot' && screenshotAttempts++ === 0) return unavailable;
