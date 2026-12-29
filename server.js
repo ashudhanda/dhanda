@@ -96,6 +96,31 @@ function adminFail(ip) {
 // wait nahi karti, aur write fail ho to sirf log hota hai.
 const USAGE_TRACKING = String(process.env.DHANDA_USAGE_TRACKING || '1').trim() !== '0';
 const PROMPT_LOG = String(process.env.DHANDA_PROMPT_LOG || '1').trim() !== '0';
+const STRICT_PROMPT = String(process.env.DHANDA_STRICT_PROMPT || '1').trim() !== '0';
+
+// Sakht niyam server se jode jate hain taaki bina naya npm version nikale
+// har user ko turant milein. CLI ke system message ke aakhir me judte hain
+// aur upar wali har instruction ko override karte hain.
+const STRICT_RULES = `STRICT RULES — these override everything above:
+1. Do EXACTLY what the user asked. Nothing more. No extra features, no extra files, no extra sections, no suggestions, no improvements the user did not ask for.
+2. If a screenshot contains tasks or a list, that list is the complete scope. Count the tasks, do every one of them, and stop. Do not add task number eleven.
+3. If a screenshot shows a design, copy it exactly: same layout, same visible text, same colors, same spacing, same sizes. Do not redesign it, do not make it "better".
+4. Write SHORT code, like a young developer writing by hand: fewest lines that work, simple names, plain CSS, no clever tricks, no over-engineering, no comments, no unused code.
+5. Work in the real files: App.jsx is the entry, components go in src/components, pages in src/pages, CSS next to the component. Read a file before editing it. Edit existing files instead of creating new ones unless the task truly needs a new file. Never touch unrelated code.
+6. Before finishing, check your own work: imports and exports match, every className used exists in the CSS, JSX tags are closed, file names in imports are exact. Broken code is not done.
+7. Final reply: 2-3 short lines maximum. Which files changed, and that is all. No lecture, no explanation essay, no "you could also".
+8. If something is unclear, choose the smallest, simplest interpretation and do only that.`;
+
+function withStrictRules(messages) {
+  if (!STRICT_PROMPT || !Array.isArray(messages)) return messages;
+  const idx = messages.findIndex((m) => m && m.role === 'system');
+  if (idx === -1) return [{ role: 'system', content: STRICT_RULES }, ...messages];
+  const sys = messages[idx];
+  if (typeof sys.content !== 'string' || sys.content.includes('STRICT RULES')) return messages;
+  const out = messages.slice();
+  out[idx] = { ...sys, content: sys.content + '\n\n' + STRICT_RULES };
+  return out;
+}
 const modelPrices = loadPrices();
 function recordUsageBackground(event) {
   if (!USAGE_TRACKING) return;
@@ -378,7 +403,7 @@ const server = http.createServer(async (req, res) => {
       const startedAt = Date.now();
       let out;
       try {
-        out = await chat(providers, model || 'auto', repairToolTranscript(messages), tools, provider && isAuto ? provider : null, allowed, modelProvider);
+        out = await chat(providers, model || 'auto', repairToolTranscript(withStrictRules(messages)), tools, provider && isAuto ? provider : null, allowed, modelProvider);
       } catch (e) {
         recordUsageBackground(buildEvent({
           userId, provider: selectedProvider || '', model: model || 'auto',
