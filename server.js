@@ -225,7 +225,8 @@ const server = http.createServer(async (req, res) => {
     // Sirf ADMIN_USER ke liye; admin configure na ho to ye route hai hi nahi.
     if ((req.method === 'GET' && (req.url === '/admin/usage' || req.url.startsWith('/admin/usage?')
       || req.url.startsWith('/admin/user?') || req.url === '/admin/users'))
-      || (req.method === 'POST' && (req.url === '/admin/users' || req.url === '/admin/users/reset'))) {
+      || (req.method === 'POST' && (req.url === '/admin/users' || req.url === '/admin/users/reset'
+      || req.url === '/admin/users/access'))) {
       if (!ADMIN_USER) return send(res, 404, { error: 'not found' });
       if (adminBlocked(ip)) return send(res, 429, { error: 'Too many failed attempts — wait a minute and try again' });
       const basic = (req.headers.authorization || '').match(/^Basic (.+)$/);
@@ -259,13 +260,13 @@ const server = http.createServer(async (req, res) => {
       // User management: list, naya user, password reset — sirf admin.
       // POST par khaas header zaroori hai taaki koi doosri website browser
       // ke cached Basic password ke bharose chupke se user na bana de.
-      if (req.url === '/admin/users' || req.url === '/admin/users/reset') {
+      if (req.url === '/admin/users' || req.url === '/admin/users/reset' || req.url === '/admin/users/access') {
         if (req.method === 'GET') {
           const [users, access] = await Promise.all([storage.loadUsers(), storage.loadAccess()]);
           return send(res, 200, {
             total: Object.keys(users).length,
             providers: providers.map((p) => p.id),
-            users: Object.keys(users).sort().map((id) => ({
+            users: Object.keys(users).sort((a, b) => (a === ADMIN_USER ? -1 : b === ADMIN_USER ? 1 : a.localeCompare(b))).map((id) => ({
               id, isAdmin: id === ADMIN_USER,
               grants: id === ADMIN_USER ? providers.map((p) => p.id) : (access[id] || []),
             })),
@@ -280,7 +281,7 @@ const server = http.createServer(async (req, res) => {
         if (!/^[a-zA-Z0-9_.-]{2,32}$/.test(id)) {
           return send(res, 400, { error: 'Id 2-32 characters ki ho — letters, numbers, _ . - chalenge' });
         }
-        if (password.length < 6) {
+        if (req.url !== '/admin/users/access' && password.length < 6) {
           return send(res, 400, { error: 'Password kam se kam 6 characters ka rakho' });
         }
         const providerIds = providers.map((p) => p.id);
@@ -296,12 +297,19 @@ const server = http.createServer(async (req, res) => {
             return { status: 200, body: { ok: true, id, grants } };
           }
           if (!Object.hasOwn(users, id)) return { status: 404, body: { error: `User "${id}" nahi mila` } };
+          if (req.url === '/admin/users/access') {
+            const access = await storage.loadAccess();
+            await storage.saveAccess({ ...access, [id]: grants });
+            return { status: 200, body: { ok: true, id, grants } };
+          }
           await storage.saveUsers({ ...users, [id]: hashPassword(password) });
           const sessions = await storage.loadSessions();
           if (deleteSessionsForUser(sessions, id)) await storage.saveSessions(sessions);
           return { status: 200, body: { ok: true, id } };
         });
-        console.log(req.url === '/admin/users' ? `admin: user ${id} banaya` : `admin: user ${id} ka password reset`);
+        console.log(req.url === '/admin/users' ? `admin: user ${id} banaya`
+          : req.url === '/admin/users/access' ? `admin: user ${id} ki access badli`
+          : `admin: user ${id} ka password reset`);
         return send(res, result.status, result.body);
       }
       // Ek user ki detail: uske prompts + screenshots (dashboard ka Details button).
