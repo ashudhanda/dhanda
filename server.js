@@ -8,6 +8,7 @@ import { buildProviders, listModels, getMetaModels, chat, messageHasImage } from
 import { createSession, validateSession, deleteSessionsForUser, deleteSession, verifyPassword, hashPassword } from './lib/auth.js';
 import { createStorage } from './lib/storage.js';
 import { repairToolTranscript } from './lib/chat-history.js';
+import { loadPrices, buildEvent, estimateUsage, aggregateUsage, renderUsageHtml } from './lib/usage.js';
 
 const PORT = process.env.PORT || 3000;
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
@@ -71,6 +72,19 @@ function makeLimiter(limit) {
 }
 const chatRateOk = makeLimiter(120);
 const loginRateOk = makeLimiter(10);
+
+// Usage analytics (server-only, npm CLI ko kuch nahi badalta).
+// DHANDA_USAGE_TRACKING=0 set karte hi recording band — bina deploy ke switch.
+// Record hamesha response ke baad background me jata hai, chat kabhi iska
+// wait nahi karti, aur write fail ho to sirf log hota hai.
+const USAGE_TRACKING = String(process.env.DHANDA_USAGE_TRACKING || '1').trim() !== '0';
+const modelPrices = loadPrices();
+function recordUsageBackground(event) {
+  if (!USAGE_TRACKING) return;
+  setImmediate(() => {
+    storage.recordUsage(event).catch((e) => console.log('usage record fail:', e.message));
+  });
+}
 
 // Har authenticated request par user ka wajood bhi check karo — user
 // remove hote hi uska token turant mar jata hai, expiry tak nahi chalta.
@@ -187,6 +201,41 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { userId });
     }
 
+    // Admin usage report — browser me khulta hai, admin id/password (Basic auth).
+    // Sirf ADMIN_USER ke liye; admin configure na ho to ye route hai hi nahi.
+    if (req.method === 'GET' && (req.url === '/admin/usage' || req.url.startsWith('/admin/usage?'))) {
+      if (!ADMIN_USER) return send(res, 404, { error: 'not found' });
+      if (!loginRateOk(ip)) return send(res, 429, { error: 'bahut zyada try — thoda ruk ke try karo' });
+      const basic = (req.headers.authorization || '').match(/^Basic (.+)$/);
+      let okAdmin = false;
+      if (basic) {
+        const decoded = Buffer.from(basic[1], 'base64').toString('utf8');
+        const sep = decoded.indexOf(':');
+        const id = sep >= 0 ? decoded.slice(0, sep) : '';
+        const password = sep >= 0 ? decoded.slice(sep + 1) : '';
+        const users = await storage.loadUsers();
+        okAdmin = id === ADMIN_USER && Object.hasOwn(users, id) && verifyPassword(password, users[id]);
+      }
+      if (!okAdmin) {
+        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="dhanda admin"', 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ error: 'admin login chahiye' }));
+      }
+      const params = new URL(req.url, 'http://localhost').searchParams;
+      const range = params.get('range') || '30d';
+      const now = Date.now();
+      const ranges = {
+        today: [new Date().setHours(0, 0, 0, 0), 'aaj'],
+        '7d': [now - 7 * 86400000, 'pichle 7 din'],
+        '30d': [now - 30 * 86400000, 'pichle 30 din'],
+        all: [0, 'sab time'],
+      };
+      const [since, label] = ranges[range] || ranges['30d'];
+      const report = aggregateUsage(await storage.loadUsage(since));
+      if (params.get('format') === 'json') return send(res, 200, { range: label, ...report });
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(renderUsageHtml(report, label));
+    }
+
     // Neeche ke routes sirf logged-in users ke liye hain.
     const userId = await authed(req);
     if (!userId) return send(res, 401, { error: 'unauthorized — pehle login karo' });
@@ -237,13 +286,33 @@ const server = http.createServer(async (req, res) => {
       }
       // Orphan tool_calls (jawab kho gaya ho) provider ko mat bhejo —
       // warna wo har request reject karta hai aur chat atak jati hai.
-      const out = await chat(providers, model || 'auto', repairToolTranscript(messages), tools, provider && isAuto ? provider : null, allowed, modelProvider);
+      const startedAt = Date.now();
+      let out;
+      try {
+        out = await chat(providers, model || 'auto', repairToolTranscript(messages), tools, provider && isAuto ? provider : null, allowed, modelProvider);
+      } catch (e) {
+        recordUsageBackground(buildEvent({
+          userId, provider: selectedProvider || '', model: model || 'auto',
+          usage: null, prices: modelPrices, latencyMs: Date.now() - startedAt,
+          imageCount, ok: false,
+        }));
+        throw e;
+      }
       console.log(`served: ${userId} -> ${out.provider}/${out.model}${hasImage ? ` (${imageCount} image${imageCount > 1 ? 's' : ''})` : ''}`);
       if (/^[\w./:+-]{1,160}$/.test(out.provider) && /^[\w./:+-]{1,160}$/.test(out.model)) {
         res.setHeader('X-Dhanda-Provider', out.provider);
         res.setHeader('X-Dhanda-Model', out.model);
       }
-      return send(res, 200, out.message);
+      const sent = send(res, 200, out.message);
+      // Jawab ja chuka — ab background me usage record karo. Provider ne
+      // token count diya ho to wahi, warna estimate (flag ke saath).
+      recordUsageBackground(buildEvent({
+        userId, provider: out.provider, model: out.model,
+        usage: out.usage || estimateUsage(messages, out.message),
+        prices: modelPrices, latencyMs: Date.now() - startedAt,
+        imageCount, ok: true,
+      }));
+      return sent;
     }
 
     return send(res, 404, { error: 'not found' });

@@ -19,7 +19,7 @@
   "name": "dhanda",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/dhanda.test.mjs test/regressions.test.mjs test/storage.test.mjs"
+    "test": "node --test test/dhanda.test.mjs test/regressions.test.mjs test/storage.test.mjs test/usage.test.mjs"
   },
   "type": "module",
   "version": "0.10.1",
