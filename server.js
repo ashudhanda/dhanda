@@ -222,7 +222,7 @@ const server = http.createServer(async (req, res) => {
     // Sirf ADMIN_USER ke liye; admin configure na ho to ye route hai hi nahi.
     if (req.method === 'GET' && (req.url === '/admin/usage' || req.url.startsWith('/admin/usage?'))) {
       if (!ADMIN_USER) return send(res, 404, { error: 'not found' });
-      if (adminBlocked(ip)) return send(res, 429, { error: 'bahut zyada galat try — ek minute ruk ke try karo' });
+      if (adminBlocked(ip)) return send(res, 429, { error: 'Too many failed attempts — wait a minute and try again' });
       const basic = (req.headers.authorization || '').match(/^Basic (.+)$/);
       let okAdmin = false;
       if (basic) {
@@ -238,23 +238,23 @@ const server = http.createServer(async (req, res) => {
         // dekh kar login box dikhata hai. Sirf galat password gino.
         if (basic) adminFail(ip);
         res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="dhanda admin"', 'Content-Type': 'application/json' });
-        return res.end(JSON.stringify({ error: 'admin login chahiye' }));
+        return res.end(JSON.stringify({ error: 'Admin login required' }));
       }
       adminFails.delete(ip);
       const params = new URL(req.url, 'http://localhost').searchParams;
       const range = params.get('range') || '30d';
       const now = Date.now();
       const ranges = {
-        today: [new Date().setHours(0, 0, 0, 0), 'aaj'],
-        '7d': [now - 7 * 86400000, 'pichle 7 din'],
-        '30d': [now - 30 * 86400000, 'pichle 30 din'],
-        all: [0, 'sab time'],
+        today: [new Date().setHours(0, 0, 0, 0), 'Today'],
+        '7d': [now - 7 * 86400000, 'Last 7 days'],
+        '30d': [now - 30 * 86400000, 'Last 30 days'],
+        all: [0, 'All time'],
       };
       const [since, label] = ranges[range] || ranges['30d'];
       const report = aggregateUsage(await storage.loadUsage(since));
       if (params.get('format') === 'json') return send(res, 200, { range: label, ...report });
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return res.end(renderUsageHtml(report, label));
+      return res.end(renderUsageHtml(report, label, ranges[range] ? range : '30d'));
     }
 
     // Neeche ke routes sirf logged-in users ke liye hain.

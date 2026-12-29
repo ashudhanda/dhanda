@@ -58,9 +58,11 @@ test('aggregate user aur model wise todta hai', () => {
   assert.equal(report.users[0].userId, 'admin');
   assert.equal(report.users[0].models.length, 2);
   assert.equal(report.users[0].unpricedRequests, 1);
-  const html = renderUsageHtml(report, 'test');
+  const html = renderUsageHtml(report, 'Last 30 days', '30d');
   assert.match(html, /admin/);
-  assert.match(html, /TOTAL/);
+  assert.match(html, /beautifully accounted/);
+  assert.match(html, /Leaderboard/);
+  assert.match(html, /Model share/);
 });
 
 test('file storage usage likhta aur padhta hai', async () => {
