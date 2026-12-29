@@ -96,3 +96,42 @@ test('turso storage usage likhta aur padhta hai', async () => {
   assert.equal(rows[0].estimated, true);
   assert.equal(rows[0].imageCount, 2);
 });
+
+test('ek hi key par 429 aaye to ruk kar dobara try hota hai, request fail nahi hoti', async () => {
+  const { buildProviders, chat } = await import('../lib/providers.js');
+  const originalFetch = globalThis.fetch;
+  const originalWait = process.env.DHANDA_429_WAIT_MS;
+  process.env.DHANDA_429_WAIT_MS = '1';
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    if (calls < 3) {
+      return {
+        ok: false, status: 429,
+        headers: { get: () => null },
+        json: async () => ({ error: { message: 'rate limited' } }),
+      };
+    }
+    return {
+      ok: true, status: 200,
+      headers: { get: () => null },
+      json: async () => ({
+        choices: [{ message: { role: 'assistant', content: 'theek ho gaya' } }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      }),
+    };
+  };
+  try {
+    const providers = buildProviders({ META_KEYS: 'ek-hi-key', META_MODELS: 'muse-spark-1.3' });
+    const out = await chat(providers, 'muse-spark-1.3',
+      [{ role: 'user', content: 'hello' }], [], null,
+      { allowedIds: null, isAdmin: true, userId: 'admin' }, 'meta');
+    assert.equal(calls, 3);
+    assert.equal(out.message.content, 'theek ho gaya');
+    assert.equal(out.usage.totalTokens, 15);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalWait === undefined) delete process.env.DHANDA_429_WAIT_MS;
+    else process.env.DHANDA_429_WAIT_MS = originalWait;
+  }
+});
