@@ -23,7 +23,7 @@
     "test": "node --test test/dhanda.test.mjs test/regressions.test.mjs test/storage.test.mjs test/usage.test.mjs test/skill.test.mjs"
   },
   "type": "module",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "dependencies": {
     "@libsql/client": "^0.18.0"
   }

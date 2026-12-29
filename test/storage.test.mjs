@@ -121,9 +121,9 @@ test('fetchWithFallback: sab fail hon to error throw hota hai', async () => {
   await assert.rejects(fetchWithFallback(['https://a.example', 'https://b.example'], '/me', {}, stub), /down/);
 });
 
-test('defaults: Azure primary, Render standby, dono naam ke saath', () => {
-  assert.deepEqual(DEFAULT_SERVERS.map(s => s.name), ['azure', 'render']);
-  assert.ok(DEFAULT_SERVERS[1].url.includes('onrender.com'));
+test('defaults: azure, render, aditiweb — teen server naam ke saath', () => {
+  assert.deepEqual(DEFAULT_SERVERS.map(s => s.name), ['azure', 'render', 'aditiweb']);
+  assert.ok(DEFAULT_SERVERS[2].url.includes('api.aditiweb.tech'));
 });
 
 test('namedServers/pickServer: naam, number aur env override', () => {
@@ -131,8 +131,9 @@ test('namedServers/pickServer: naam, number aur env override', () => {
   assert.equal(pickServer('render', servers).label, 'Render');
   assert.equal(pickServer('1', servers).name, 'azure');
   assert.equal(pickServer('2', servers).name, 'render');
+  assert.equal(pickServer('3', servers).name, 'aditiweb');
   assert.equal(pickServer('nope', servers), null);
-  assert.equal(pickServer('3', servers), null);
+  assert.equal(pickServer('4', servers), null);
   const custom = namedServers({ DHANDA_SERVER_URL: 'https://x.example/' }, DEFAULT_SERVERS);
   assert.deepEqual(custom.map(s => s.name), ['server1']);
   const known = namedServers({ DHANDA_SERVER_URLS: DEFAULT_SERVERS[1].url }, DEFAULT_SERVERS);
