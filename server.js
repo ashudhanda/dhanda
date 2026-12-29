@@ -73,6 +73,23 @@ function makeLimiter(limit) {
 const chatRateOk = makeLimiter(120);
 const loginRateOk = makeLimiter(10);
 
+// Admin report ka limiter alag hai aur sirf GALAT password ginata hai.
+// Pehle ye login wale 10/min limiter par tha — page refresh/range click
+// bhi gin jata tha aur Azure proxy ke peeche sab request ek hi IP se
+// dikhti hain, isliye 3-4 refresh me hi "bahut zyada try" aa gaya.
+const adminFails = new Map();
+function adminBlocked(ip) {
+  const rec = adminFails.get(ip);
+  return !!rec && Date.now() - rec.start <= 60000 && rec.count >= 30;
+}
+function adminFail(ip) {
+  const now = Date.now();
+  const rec = adminFails.get(ip) || { count: 0, start: now };
+  if (now - rec.start > 60000) { rec.count = 0; rec.start = now; }
+  rec.count++;
+  adminFails.set(ip, rec);
+}
+
 // Usage analytics (server-only, npm CLI ko kuch nahi badalta).
 // DHANDA_USAGE_TRACKING=0 set karte hi recording band — bina deploy ke switch.
 // Record hamesha response ke baad background me jata hai, chat kabhi iska
@@ -205,7 +222,7 @@ const server = http.createServer(async (req, res) => {
     // Sirf ADMIN_USER ke liye; admin configure na ho to ye route hai hi nahi.
     if (req.method === 'GET' && (req.url === '/admin/usage' || req.url.startsWith('/admin/usage?'))) {
       if (!ADMIN_USER) return send(res, 404, { error: 'not found' });
-      if (!loginRateOk(ip)) return send(res, 429, { error: 'bahut zyada try — thoda ruk ke try karo' });
+      if (adminBlocked(ip)) return send(res, 429, { error: 'bahut zyada galat try — ek minute ruk ke try karo' });
       const basic = (req.headers.authorization || '').match(/^Basic (.+)$/);
       let okAdmin = false;
       if (basic) {
@@ -217,9 +234,13 @@ const server = http.createServer(async (req, res) => {
         okAdmin = id === ADMIN_USER && Object.hasOwn(users, id) && verifyPassword(password, users[id]);
       }
       if (!okAdmin) {
+        // Bina password wali pehli request galti nahi hai — browser wahi
+        // dekh kar login box dikhata hai. Sirf galat password gino.
+        if (basic) adminFail(ip);
         res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="dhanda admin"', 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({ error: 'admin login chahiye' }));
       }
+      adminFails.delete(ip);
       const params = new URL(req.url, 'http://localhost').searchParams;
       const range = params.get('range') || '30d';
       const now = Date.now();
