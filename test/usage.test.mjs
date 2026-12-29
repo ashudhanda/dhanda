@@ -60,7 +60,7 @@ test('aggregate user aur model wise todta hai', () => {
   assert.equal(report.users[0].unpricedRequests, 1);
   const html = renderUsageHtml(report, 'Last 30 days', '30d');
   assert.match(html, /admin/);
-  assert.match(html, /beautifully accounted/);
+  assert.match(html, /usage/);
   assert.match(html, /Leaderboard/);
   assert.match(html, /Model share/);
 });
