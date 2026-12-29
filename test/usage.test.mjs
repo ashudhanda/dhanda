@@ -129,6 +129,7 @@ test('ek hi key par 429 aaye to ruk kar dobara try hota hai, request fail nahi h
     assert.equal(calls, 3);
     assert.equal(out.message.content, 'theek ho gaya');
     assert.equal(out.usage.totalTokens, 15);
+    assert.equal(out.retries, 2);
   } finally {
     globalThis.fetch = originalFetch;
     if (originalWait === undefined) delete process.env.DHANDA_429_WAIT_MS;

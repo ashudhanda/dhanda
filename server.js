@@ -331,7 +331,7 @@ const server = http.createServer(async (req, res) => {
         userId, provider: out.provider, model: out.model,
         usage: out.usage || estimateUsage(messages, out.message),
         prices: modelPrices, latencyMs: Date.now() - startedAt,
-        imageCount, ok: true,
+        imageCount, ok: true, retries: out.retries || 0,
       }));
       return sent;
     }
