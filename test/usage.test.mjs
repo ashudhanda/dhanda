@@ -35,11 +35,13 @@ test('estimateUsage flag ke saath rough count deta hai', () => {
 
 test('cost sirf price pata ho tab judta hai, :free hamesha $0', () => {
   const prices = loadPrices({ DHANDA_MODEL_PRICES: '{"meta/muse-spark-1.3":[2,8],"bad":"x"}' });
-  assert.deepEqual(prices, { 'meta/muse-spark-1.3': [2, 8] });
+  assert.deepEqual(prices['meta/muse-spark-1.3'], [2, 8]); // env default ko override karta hai
   assert.equal(costOf(prices, 'meta', 'muse-spark-1.3', 1_000_000, 500_000), 6);
   assert.equal(costOf(prices, 'openrouter', 'kuch-model:free', 999, 999), 0);
   assert.equal(costOf(prices, 'groq', 'qwen', 999, 999), null);
-  assert.deepEqual(loadPrices({ DHANDA_MODEL_PRICES: 'galat json' }), {});
+  // Bina env ke Meta ki default pricing lagti hai, galat JSON par bhi wahi rehti hai.
+  assert.deepEqual(loadPrices({})['meta/muse-spark-1.3'], [1.25, 4.25]);
+  assert.deepEqual(loadPrices({ DHANDA_MODEL_PRICES: 'galat json' })['meta/muse-ember-1.1'], [0.07, 0.35]);
 });
 
 test('aggregate user aur model wise todta hai', () => {
