@@ -136,3 +136,24 @@ test('ek hi key par 429 aaye to ruk kar dobara try hota hai, request fail nahi h
     else process.env.DHANDA_429_WAIT_MS = originalWait;
   }
 });
+
+test('extractPrompt aakhri user message uthata hai, screenshot ginata hai', async () => {
+  const { extractPrompt, aggregateUsage, buildEvent } = await import('../lib/usage.js');
+  assert.equal(extractPrompt([
+    { role: 'user', content: 'pehla sawaal' },
+    { role: 'assistant', content: 'jawab' },
+    { role: 'user', content: 'doosra sawaal' },
+  ]), 'doosra sawaal');
+  assert.equal(extractPrompt([
+    { role: 'user', content: [
+      { type: 'text', text: 'ye error dekho' },
+      { type: 'image_url', image_url: { url: 'data:image/png;base64,xxx' } },
+    ] },
+  ]), 'ye error dekho [1 screenshot]');
+  assert.equal(extractPrompt([]), '');
+  const report = aggregateUsage([
+    buildEvent({ userId: 'admin', provider: 'meta', model: 'm1', usage: null, prices: {}, latencyMs: 1, imageCount: 0, ok: true, prompt: 'hello dhanda' }),
+  ]);
+  assert.equal(report.recentPrompts.length, 1);
+  assert.equal(report.recentPrompts[0].prompt, 'hello dhanda');
+});

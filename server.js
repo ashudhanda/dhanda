@@ -8,7 +8,7 @@ import { buildProviders, listModels, getMetaModels, chat, messageHasImage } from
 import { createSession, validateSession, deleteSessionsForUser, deleteSession, verifyPassword, hashPassword } from './lib/auth.js';
 import { createStorage } from './lib/storage.js';
 import { repairToolTranscript } from './lib/chat-history.js';
-import { loadPrices, buildEvent, estimateUsage, aggregateUsage, renderUsageHtml } from './lib/usage.js';
+import { loadPrices, buildEvent, estimateUsage, aggregateUsage, renderUsageHtml, extractPrompt } from './lib/usage.js';
 
 const PORT = process.env.PORT || 3000;
 const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
@@ -95,6 +95,7 @@ function adminFail(ip) {
 // Record hamesha response ke baad background me jata hai, chat kabhi iska
 // wait nahi karti, aur write fail ho to sirf log hota hai.
 const USAGE_TRACKING = String(process.env.DHANDA_USAGE_TRACKING || '1').trim() !== '0';
+const PROMPT_LOG = String(process.env.DHANDA_PROMPT_LOG || '1').trim() !== '0';
 const modelPrices = loadPrices();
 function recordUsageBackground(event) {
   if (!USAGE_TRACKING) return;
@@ -315,7 +316,7 @@ const server = http.createServer(async (req, res) => {
         recordUsageBackground(buildEvent({
           userId, provider: selectedProvider || '', model: model || 'auto',
           usage: null, prices: modelPrices, latencyMs: Date.now() - startedAt,
-          imageCount, ok: false,
+          imageCount, ok: false, prompt: PROMPT_LOG ? extractPrompt(messages) : '',
         }));
         throw e;
       }
@@ -332,6 +333,7 @@ const server = http.createServer(async (req, res) => {
         usage: out.usage || estimateUsage(messages, out.message),
         prices: modelPrices, latencyMs: Date.now() - startedAt,
         imageCount, ok: true, retries: out.retries || 0,
+        prompt: PROMPT_LOG ? extractPrompt(messages) : '',
       }));
       return sent;
     }
