@@ -111,14 +111,32 @@ const STRICT_RULES = `STRICT RULES — these override everything above:
 7. Final reply: 2-3 short lines maximum. Which files changed, and that is all. No lecture, no explanation essay, no "you could also".
 8. If something is unclear, choose the smallest, simplest interpretation and do only that.`;
 
-function withStrictRules(messages) {
-  if (!STRICT_PROMPT || !Array.isArray(messages)) return messages;
+// Dashboard se instruction badli ja sakti hai:
+//   mode 'strict' — upar wale sakht niyam (default)
+//   mode 'custom' — admin ki apni likhi instruction
+//   mode 'off'    — koi instruction nahi, system message hi hata do
+// Setting 10 second cache hoti hai taaki har chat par DB na padhna pade.
+let instructionCache = { at: 0, value: null };
+async function instructionSetting() {
+  if (Date.now() - instructionCache.at < 10000) return instructionCache.value;
+  const value = await storage.loadSetting('instructions').catch(() => null);
+  instructionCache = { at: Date.now(), value };
+  return value;
+}
+
+async function withInstructions(messages) {
+  if (!Array.isArray(messages)) return messages;
+  const setting = STRICT_PROMPT ? await instructionSetting() : { mode: 'off' };
+  const mode = setting?.mode || 'strict';
+  if (mode === 'off') return messages.filter((m) => !(m && m.role === 'system'));
+  const text = mode === 'custom' && String(setting.text || '').trim()
+    ? String(setting.text).trim() : STRICT_RULES;
   const idx = messages.findIndex((m) => m && m.role === 'system');
-  if (idx === -1) return [{ role: 'system', content: STRICT_RULES }, ...messages];
+  if (idx === -1) return [{ role: 'system', content: text }, ...messages];
   const sys = messages[idx];
-  if (typeof sys.content !== 'string' || sys.content.includes('STRICT RULES')) return messages;
+  if (typeof sys.content !== 'string' || sys.content.includes(text.slice(0, 40))) return messages;
   const out = messages.slice();
-  out[idx] = { ...sys, content: sys.content + '\n\n' + STRICT_RULES };
+  out[idx] = { ...sys, content: sys.content + '\n\n' + text };
   return out;
 }
 const modelPrices = loadPrices();
@@ -249,9 +267,10 @@ const server = http.createServer(async (req, res) => {
     // Admin usage report — browser me khulta hai, admin id/password (Basic auth).
     // Sirf ADMIN_USER ke liye; admin configure na ho to ye route hai hi nahi.
     if ((req.method === 'GET' && (req.url === '/admin/usage' || req.url.startsWith('/admin/usage?')
-      || req.url.startsWith('/admin/user?') || req.url === '/admin/users'))
+      || req.url.startsWith('/admin/user?') || req.url === '/admin/users'
+      || req.url === '/admin/instructions'))
       || (req.method === 'POST' && (req.url === '/admin/users' || req.url === '/admin/users/reset'
-      || req.url === '/admin/users/access'))) {
+      || req.url === '/admin/users/access' || req.url === '/admin/instructions'))) {
       if (!ADMIN_USER) return send(res, 404, { error: 'not found' });
       if (adminBlocked(ip)) return send(res, 429, { error: 'Too many failed attempts — wait a minute and try again' });
       const basic = (req.headers.authorization || '').match(/^Basic (.+)$/);
@@ -282,6 +301,30 @@ const server = http.createServer(async (req, res) => {
         all: [0, 'All time'],
       };
       const [since, label] = ranges[range] || ranges['30d'];
+      // Instructions: dashboard se mode aur apni instruction set karo.
+      if (req.url === '/admin/instructions') {
+        if (req.method === 'GET') {
+          const setting = await storage.loadSetting('instructions').catch(() => null);
+          return send(res, 200, {
+            mode: setting?.mode || 'strict',
+            text: setting?.text || STRICT_RULES,
+            strictText: STRICT_RULES,
+          });
+        }
+        if (req.headers['x-dhanda-admin'] !== '1') {
+          return send(res, 403, { error: 'missing admin header' });
+        }
+        const body = await readJson(req, 64 * 1024);
+        const mode = ['strict', 'custom', 'off'].includes(body.mode) ? body.mode : 'strict';
+        const text = String(body.text || '').slice(0, 8000);
+        if (mode === 'custom' && !text.trim()) {
+          return send(res, 400, { error: 'Apni instruction pehle likho, phir save karo' });
+        }
+        await storage.saveSetting('instructions', { mode, text });
+        instructionCache = { at: 0, value: null };
+        console.log(`admin: instructions mode=${mode}`);
+        return send(res, 200, { ok: true, mode });
+      }
       // User management: list, naya user, password reset — sirf admin.
       // POST par khaas header zaroori hai taaki koi doosri website browser
       // ke cached Basic password ke bharose chupke se user na bana de.
@@ -403,7 +446,7 @@ const server = http.createServer(async (req, res) => {
       const startedAt = Date.now();
       let out;
       try {
-        out = await chat(providers, model || 'auto', repairToolTranscript(withStrictRules(messages)), tools, provider && isAuto ? provider : null, allowed, modelProvider);
+        out = await chat(providers, model || 'auto', repairToolTranscript(await withInstructions(messages)), tools, provider && isAuto ? provider : null, allowed, modelProvider);
       } catch (e) {
         recordUsageBackground(buildEvent({
           userId, provider: selectedProvider || '', model: model || 'auto',
